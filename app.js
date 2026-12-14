@@ -469,8 +469,13 @@
     const el = $('saved-chips');
     if (!el) return;
     const all = getSaved();
-    el.innerHTML = SAVED.map(([k, label]) => `<button type="button" class="chip-place${all[k] ? '' : ' unset'}" data-key="${k}"
-        title="${all[k] ? esc(all[k].address) : `Set your ${label.toLowerCase()} address`}">${svg(ICONS[k])}<span>${label}</span></button>`).join('');
+    const editing = el.classList.contains('editing');
+    const any = SAVED.some(([k]) => all[k]);
+    if (!any) el.classList.remove('editing');
+    el.innerHTML = SAVED.map(([k, label]) => `<span class="chip-wrap"><button type="button" class="chip-place${all[k] ? '' : ' unset'}" data-key="${k}"
+        title="${all[k] ? esc(all[k].address) : `Set your ${label.toLowerCase()} address`}">${svg(editing && all[k] ? ICONS.edit : ICONS[k])}<span>${label}</span></button>${
+        editing && all[k] ? `<button type="button" class="chip-x" data-forget="${k}" aria-label="Remove ${label}" title="Remove ${label}">${svg(ICONS.x)}</button>` : ''}</span>`).join('')
+      + (any ? `<button type="button" class="chip-edit" aria-pressed="${editing && any}">${editing && any ? 'Done' : 'Edit'}</button>` : '');
   }
 
   function addRecent(place) {
@@ -517,6 +522,17 @@
     if (owner && searchOwner !== owner) return;
     layers.search.clearLayers();
     searchOwner = null;
+  }
+
+  // If this site may already use your location, quietly learn roughly where
+  // you are so search results start near you (never prompts).
+  if (navigator.permissions && navigator.geolocation) {
+    navigator.permissions.query({ name: 'geolocation' }).then(st => {
+      if (st.state !== 'granted') return;
+      navigator.geolocation.getCurrentPosition(
+        p => { if (!state.me) state.me = { lat: p.coords.latitude, lon: p.coords.longitude }; },
+        () => {}, { enableHighAccuracy: false, timeout: 10000, maximumAge: 10 * 60000 });
+    }).catch(() => {});
   }
 
   const searchApi = {};
@@ -602,6 +618,7 @@
           : { kind: 'set', setKey: k, name: `Set ${label.toLowerCase()}`, secondary: 'Tap to save an address' }));
     };
     function defaults() {
+      delete list.dataset.q;
       const rows = [];
       if (settingKey) {
         rows.push({ kind: 'current', name: 'Your location', secondary: `Save where you are now as ${savedLabel(settingKey)}` });
@@ -692,6 +709,7 @@
           if (exact) rows.push(row); else rows.unshift(row);
         }
         if (!settingKey) rows.unshift(...savedRows(q.toLowerCase()).filter(r => q.length >= 2 && r.kind !== 'set'));
+        list.dataset.q = q;
         show(rows, 'No matches. Try adding a city or region.', { fit });
       } catch (e) {
         if (!my.signal.aborted) show([], 'Search is unavailable right now. Press Enter to try anyway.');
@@ -732,9 +750,18 @@
       else if (e.key === 'Enter' && q && !state[role]) {
         e.preventDefault();
         const addr = S.parseAddress(q);
-        const exact = addr && items.find(r => r.kind === 'address' && r.name.startsWith(addr.number + ' '));
-        if (addr && !exact) { lookup(q); return; }
-        if (exact) { choose(items.indexOf(exact)); return; }
+        if (addr) {
+          // The list is ranked (nearest, right street type first): take its top
+          // address. Only if there's none, or the list is stale, look it up.
+          clearTimeout(timer); // don't let a pending search cancel this
+          (async () => {
+            if (!(open && list.dataset.q === q)) await fetchSuggestions(q);
+            if (input.value.trim() !== q) return;
+            const best = list.dataset.q === q ? items.findIndex(r => r.kind === 'address') : -1;
+            if (best >= 0) choose(best); else lookup(q);
+          })();
+          return;
+        }
         if (open && isChain(items)) {
           // Show every branch on the map; Enter again takes the nearest.
           drawPins({ fit: true });
@@ -761,10 +788,32 @@
   }
   document.querySelectorAll('.field.search').forEach(setupSearch);
   renderSavedChips();
-  $('saved-chips').addEventListener('click', e => {
+  const chipsEl = $('saved-chips');
+  let longPressed = false, pressTimer = null;
+  chipsEl.addEventListener('click', e => {
+    if (e.target.closest('.chip-edit')) {
+      chipsEl.classList.toggle('editing');
+      renderSavedChips();
+      return;
+    }
+    const x = e.target.closest('[data-forget]');
+    if (x) {
+      const k = x.dataset.forget;
+      forgetPlace(k);
+      toast(`${savedLabel(k)} removed.`);
+      return;
+    }
     const b = e.target.closest('.chip-place');
     if (!b) return;
+    if (longPressed) { longPressed = false; return; }
     const key = b.dataset.key;
+    if (chipsEl.classList.contains('editing') || !getSaved()[key]) {
+      // Change it: search for the new address in the box below.
+      chipsEl.classList.remove('editing');
+      renderSavedChips();
+      searchApi[state.round ? 'start' : 'end'].beginSet(key);
+      return;
+    }
     // Fill the box you're in; otherwise the destination (the start on a round trip).
     const role = state.round ? 'start' : lastSearchRole.role === 'start' && Date.now() - lastSearchRole.at < 1500 ? 'start' : 'end';
     const place = savedAsPlace(key);
@@ -772,7 +821,18 @@
     setPlace(role, place);
     if (role === 'start' && !state.end && !state.round) $('dest').focus();
   });
-  // Long-press / right-click a chip to change it.
+  // Long-press (phones) or right-click a chip to change it.
+  chipsEl.addEventListener('pointerdown', e => {
+    const b = e.target.closest('.chip-place');
+    if (!b) return;
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      longPressed = true;
+      if (navigator.vibrate) navigator.vibrate(10);
+      searchApi[state.round ? 'start' : 'end'].beginSet(b.dataset.key);
+    }, 550);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => chipsEl.addEventListener(t, () => clearTimeout(pressTimer)));
   $('saved-chips').addEventListener('contextmenu', e => {
     const b = e.target.closest('.chip-place');
     if (!b) return;

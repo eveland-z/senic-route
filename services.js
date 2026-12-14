@@ -166,8 +166,20 @@
         rows.push(r);
       });
     }
+    const typedType = (() => {
+      if (!addr) return null;
+      const w = addr.streetName.split(' ').pop().toLowerCase();
+      return SUFFIX.has(w) ? (ABBR[w] || w) : null;
+    })();
+    const otherType = street => {
+      if (!typedType || !street) return false;
+      const w = street.toLowerCase().split(/\s+/).pop();
+      const t = ABBR[w] || w;
+      return SUFFIX.has(w) && t !== typedType;
+    };
     const kept = rows.filter(r => {
       if (addr && r.kind === 'road') return false; // shown as "<number> <street>" instead
+      if (addr && r.kind === 'address' && otherType(r.p.street)) return false; // asked "ct", this is a Drive
       if (addr && r.p.housenumber) {
         // "1520 Noe St" must not offer 1520 Dolores St.
         const street = (r.p.street || '').toLowerCase();
@@ -245,10 +257,10 @@
     try {
       const r = await suggest(text, { near, signal });
       // For an address, only trust Photon if it found that exact house number.
-      const hit = addr ? r.find(x => x.kind === 'address' && !x.resolve && x.name.startsWith(addr.number + ' ')) : r[0];
+      // suggest() already ranks by distance and match; take its best address.
+      const hit = addr ? r.find(x => x.kind === 'address') : r[0];
+      if (hit && hit.resolve) { const { resolve, ...rest } = hit; return { ...rest, ...(await resolveAddress(hit, { signal })) }; }
       if (hit) return hit;
-      const street = addr && r.find(x => x.resolve);
-      if (street) { const { resolve, ...rest } = street; return { ...rest, ...(await resolveAddress(street, { signal })) }; }
     } catch (e) {
       if (signal && signal.aborted) throw e;
     }

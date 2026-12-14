@@ -63,7 +63,7 @@ change the list of app files) so phones pick up the new version.
   expanded, and matching streets nearby are offered with your house number. Picking one finds the
   exact house (Nominatim); if the number isn't mapped it points to the street and says so.
 - **Home, Work, School**: tap a chip under the search boxes to go there, or to set it up the
-  first time. Change or remove one with the pencil in the suggestions list. They're stored only in
+  first time. To change or remove one, tap **Edit** next to the chips (or long-press a chip, or use the pencil in the suggestions list). They're stored only in
   the browser on that device (nothing goes to a server), so everyone has their own. Shared links
   and GPX files use the address, never "Home". On iPhone, Safari and the home-screen app keep
   separate storage, so set them up in the one you use.
