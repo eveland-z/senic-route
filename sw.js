@@ -5,7 +5,7 @@
 //   when offline.
 // - Leaflet and the Inter font: cached after first use.
 // - Map tiles, search, routing and OpenStreetMap data: never cached here.
-const CACHE = 'scenic-route-v2';
+const CACHE = 'scenic-route-v3';
 const SHELL = [
   './', './index.html', './styles.css', './planner.js', './roads.js', './services.js', './app.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png',

@@ -77,13 +77,35 @@
     return v ? 'poi' : 'place';
   }
 
-  // "742 Moraga Ave, Piedmont" → { number: '742', street: 'moraga' }; null if not an address.
+  // Street-type abbreviations, so "6007 sherwood ct" isn't read as Connecticut.
+  const ABBR = {
+    st: 'street', ave: 'avenue', av: 'avenue', rd: 'road', dr: 'drive', ln: 'lane', ct: 'court', cir: 'circle',
+    blvd: 'boulevard', pl: 'place', pkwy: 'parkway', hwy: 'highway', trl: 'trail', ter: 'terrace', terr: 'terrace',
+    cv: 'cove', pt: 'point', sq: 'square', xing: 'crossing', expy: 'expressway', fwy: 'freeway', tpke: 'turnpike',
+    n: 'north', s: 'south', e: 'east', w: 'west', ne: 'northeast', nw: 'northwest', se: 'southeast', sw: 'southwest',
+  };
+  const SUFFIX = new Set(Object.values(ABBR).concat(Object.keys(ABBR)));
+
+  // "742 Moraga Ave, Piedmont" → { number: '742', street: 'moraga', streetText: '742 Moraga Avenue',
+  //   rest: 'Piedmont', expanded: '742 Moraga Avenue, Piedmont' }; null if not an address.
   function parseAddress(q) {
-    const m = q.trim().match(/^(\d+[a-z]?(?:-\d+)?)\s+([a-z0-9.'’ -]+)/i);
+    const m = q.trim().match(/^(\d+[a-z]?(?:-\d+)?)\s+([^,]+)(?:,(.*))?$/i);
     if (!m) return null;
-    const words = m[2].toLowerCase().replace(/[.,]/g, ' ').split(/\s+/)
-      .filter(w => w && !/^(n|s|e|w|north|south|east|west|st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|ct|pl)$/.test(w));
-    return words.length ? { number: m[1], street: words[0] } : null;
+    const words = m[2].trim().split(/\s+/).map(w => w.replace(/\.$/, ''));
+    const expandedWords = words.map((w, i) => {
+      const x = ABBR[w.toLowerCase()];
+      // only expand directions at the start/end (N Main St), types anywhere after the first word
+      return x && (i > 0 || /^(n|s|e|w|ne|nw|se|sw)$/i.test(w)) ? x[0].toUpperCase() + x.slice(1) : w;
+    });
+    const core = words.filter(w => !SUFFIX.has(w.toLowerCase()));
+    if (!core.length) return null;
+    const streetName = expandedWords.join(' ');
+    const rest = (m[3] || '').trim();
+    return {
+      number: m[1], street: core[0].toLowerCase(), streetName,
+      streetText: `${m[1]} ${streetName}`, rest,
+      expanded: `${m[1]} ${streetName}${rest ? ', ' + rest : ''}`,
+    };
   }
   const kmBetween = (a, b) => {
     const r = Math.PI / 180;
@@ -94,12 +116,20 @@
   // Live suggestions (Photon). Results are biased towards `near`, re-ranked so
   // closer places come first among comparable matches, and carry `km` from `near`.
   async function suggest(query, { near, signal, limit = 8 } = {}) {
-    const params = new URLSearchParams({ q: query, limit: '15' });
-    const lang = (navigator.language || 'en').slice(0, 2);
-    if (['en', 'de', 'fr', 'it'].includes(lang)) params.set('lang', lang);
-    if (near) { params.set('lat', near.lat.toFixed(4)); params.set('lon', near.lon.toFixed(4)); }
-    const data = await fetchJson(`${PHOTON}/api/?${params}`, { timeout: 8000, signal });
     const addr = parseAddress(query);
+    const photon = (q, extra = {}) => {
+      const params = new URLSearchParams({ q, limit: '15', ...extra });
+      const lang = (navigator.language || 'en').slice(0, 2);
+      if (['en', 'de', 'fr', 'it'].includes(lang)) params.set('lang', lang);
+      if (near) { params.set('lat', near.lat.toFixed(4)); params.set('lon', near.lon.toFixed(4)); }
+      return fetchJson(`${PHOTON}/api/?${params}`, { timeout: 8000, signal });
+    };
+    // Addresses: Photon knows few US house numbers, so also find the street
+    // itself and offer "<number> <street>" there (resolved exactly on pick).
+    const [data, streets] = await Promise.all([
+      photon(addr ? addr.expanded : query),
+      addr ? photon(addr.streetName + (addr.rest ? ', ' + addr.rest : ''), { layer: 'street', limit: '10' }).catch(() => null) : null,
+    ]);
     const seen = new Set();
     const rows = (data.features || []).map((f, rank) => {
       const p = f.properties;
@@ -115,7 +145,29 @@
       const r = { lat, lon, name: main, secondary, kind, rank, p };
       if (near) r.km = kmBetween(near, r);
       return r;
-    }).filter(r => {
+    });
+    if (addr && streets) {
+      const have = new Set(rows.filter(r => r.kind === 'address').map(r => `${(r.p.street || '').toLowerCase()}|${r.p.city || ''}`));
+      (streets.features || []).forEach((f, i) => {
+        const p = f.properties;
+        const name = p.name || p.street;
+        if (!name || !name.toLowerCase().includes(addr.street)) return;
+        const town = p.city || p.district || p.county;
+        if (have.has(`${name.toLowerCase()}|${p.city || ''}`)) return;
+        have.add(`${name.toLowerCase()}|${p.city || ''}`);
+        const [lon, lat] = f.geometry.coordinates;
+        const r = {
+          lat, lon, kind: 'address', rank: i + 2, p: { housenumber: addr.number, street: name },
+          name: `${addr.number} ${name}`, secondary: [town, p.state].filter(Boolean).join(', '),
+          // exact spot found when picked (Nominatim); this point is on the street
+          resolve: { street: `${addr.number} ${name}`, city: town || '', state: p.state || '', postalcode: p.postcode || '', country: p.country || '' },
+        };
+        if (near) r.km = kmBetween(near, r);
+        rows.push(r);
+      });
+    }
+    const kept = rows.filter(r => {
+      if (addr && r.kind === 'road') return false; // shown as "<number> <street>" instead
       if (addr && r.p.housenumber) {
         // "1520 Noe St" must not offer 1520 Dolores St.
         const street = (r.p.street || '').toLowerCase();
@@ -130,17 +182,23 @@
     // shops and other places are ordered mainly by distance.
     // Names that match what was typed ("lowes" = "Lowe's") come before
     // near-misses ("Lowes Electric", "Lowest Tide…").
+    const exactNo = r => (r.kind === 'address' && !r.resolve ? 1 : 0); // Photon had that exact house
     const norm = t => (t || '').toLowerCase().replace(/[’'`.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
     const nq = norm(query);
     const match = r => {
       const n = norm(r.name);
+      if (addr) return r.kind === 'address' ? 1 : 0;
       return n === nq ? 3 : n.startsWith(nq + ' ') || n.endsWith(' ' + nq) ? 1 : 0;
     };
+    // "sherwood ct" asked: Sherwood Court before Sherwood Drive
+    const lastWord = addr && addr.streetName.split(' ').pop().toLowerCase();
+    const wantType = addr && SUFFIX.has(lastWord) ? lastWord : null;
+    const typeMiss = r => (wantType && r.kind === 'address' && !r.name.toLowerCase().includes(wantType) ? 4 : 0);
     const score = r => (r.km == null ? r.rank
       : r.kind === 'place' ? r.rank * 0.6 + Math.log2(1 + r.km / 20)
-      : r.rank * 0.35 + Math.log2(1 + r.km)) - match(r) * 2;
-    rows.sort((a, b) => score(a) - score(b));
-    return rows.slice(0, limit).map(({ p, rank, ...r }) => r);
+      : r.rank * 0.35 + Math.log2(1 + r.km)) - match(r) * 2 + typeMiss(r);
+    kept.sort((a, b) => score(a) - score(b) - (addr ? (exactNo(a) - exactNo(b)) * 3 : 0));
+    return kept.slice(0, limit).map(({ p, rank, ...r }) => r);
   }
 
   // Exact address lookup (Nominatim). Knows far more US house numbers than
@@ -165,6 +223,20 @@
     });
   }
 
+  // Exact position of "<number> <street>" in a town (one Nominatim lookup when
+  // the user picks it). Falls back to the street's own point.
+  async function resolveAddress(r, { signal } = {}) {
+    const params = new URLSearchParams({ format: 'jsonv2', limit: '1', addressdetails: '1' });
+    for (const [k, v] of Object.entries(r.resolve)) if (v) params.set(k, v);
+    try {
+      const data = await fetchJson(`${NOMINATIM}/search?${params}`, { timeout: 10000, signal });
+      if (data && data[0]) return { lat: +data[0].lat, lon: +data[0].lon, exact: true };
+    } catch (e) {
+      if (signal && signal.aborted) throw e;
+    }
+    return { lat: r.lat, lon: r.lon, exact: false };
+  }
+
   // Resolve free text to one place (used when the user presses Enter without picking).
   async function geocode(text, { near, signal } = {}) {
     const m = text.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
@@ -173,12 +245,14 @@
     try {
       const r = await suggest(text, { near, signal });
       // For an address, only trust Photon if it found that exact house number.
-      const hit = addr ? r.find(x => x.kind === 'address' && x.name.startsWith(addr.number + ' ')) : r[0];
+      const hit = addr ? r.find(x => x.kind === 'address' && !x.resolve && x.name.startsWith(addr.number + ' ')) : r[0];
       if (hit) return hit;
+      const street = addr && r.find(x => x.resolve);
+      if (street) { const { resolve, ...rest } = street; return { ...rest, ...(await resolveAddress(street, { signal })) }; }
     } catch (e) {
       if (signal && signal.aborted) throw e;
     }
-    const r = await lookupAddress(text, { near, signal });
+    const r = await lookupAddress(addr ? addr.expanded : text, { near, signal });
     if (!r.length) throw new ServiceError(`Couldn't find “${text}”. Try adding a city or region.`);
     return r[0];
   }
@@ -436,6 +510,6 @@
     });
   }
 
-  const api = { suggest, lookupAddress, parseAddress, geocode, reverse, myLocation, route, table, overpass, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
+  const api = { suggest, lookupAddress, resolveAddress, parseAddress, geocode, reverse, myLocation, route, table, overpass, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
   root.Services = api;
 })(window);

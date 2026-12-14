@@ -59,6 +59,13 @@ change the list of app files) so phones pick up the new version.
   Search a store such as "lowes" and press Enter to see every branch on the map. For street
   addresses, press Enter (or tap "Find …") for an exact lookup that knows many more US house
   numbers (Nominatim, which interpolates along streets).
+- **Every address**: type a house number and street ("6007 sherwood ct"); abbreviations are
+  expanded, and matching streets nearby are offered with your house number. Picking one finds the
+  exact house (Nominatim); if the number isn't mapped it points to the street and says so.
+- **Home, Work, School**: tap a chip under the search boxes to go there, or to set it up the
+  first time. Change or remove one with the pencil in the suggestions list. Saved on this device only.
+- **Phone layout**: drag the sheet's handle for peek, half or full height; it opens fully while you
+  type so suggestions sit above the keyboard.
 - **Route options**: up to four clearly different routes (Recommended, Greenest, Quickest,
   alternatives), each with time, main roads or parks, green share, highway distance and a
   road-type bar. Alternatives show as grey lines on the map; click a card or a line to switch.

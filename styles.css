@@ -418,3 +418,40 @@ body.reordering, body.reordering * { cursor: grabbing !important; user-select: n
 .suggestions .s-sub b { font-weight: 600; color: var(--ink-2); }
 .suggestions .s-lookup .s-icon { background: var(--brand-50); color: var(--brand); }
 .suggestions .s-lookup .s-main { color: var(--brand); }
+
+/* Saved places (Home, Work, School) */
+.saved-chips { display: flex; gap: 6px; margin: 8px 0 2px 22px; overflow-x: auto; scrollbar-width: none; }
+.saved-chips::-webkit-scrollbar { display: none; }
+.chip-place { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--ink-2); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.chip-place svg { width: 15px; height: 15px; color: var(--brand); }
+.chip-place:hover { border-color: var(--brand); color: var(--brand); }
+.chip-place.unset { border-style: dashed; color: var(--muted); }
+.chip-place.unset svg { color: var(--muted); }
+.endpoints.round ~ .saved-chips { margin-left: 0; }
+.suggestions li { position: relative; }
+.suggestions .s-edit { margin-left: auto; flex-shrink: 0; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.suggestions .s-edit:hover { background: var(--line-2); color: var(--brand); }
+.suggestions .s-edit svg { width: 15px; height: 15px; }
+.field.setting input { border-color: var(--brand); background: var(--brand-50); }
+.tl-time { white-space: nowrap; }
+
+/* ===== Small screens ===== */
+@media (max-width: 760px) {
+  /* 16px text stops iPhone Safari zooming in when a box is tapped */
+  input, select, textarea, .field input, .field select { font-size: 16px; }
+  #panel.full { max-height: calc(100% - 48px - env(safe-area-inset-top)); }
+  #panel.dragging { transition: none; }
+  .sheet-handle { touch-action: none; cursor: grab; padding: 8px 0 6px; }
+  .suggestions { max-height: 46vh; overflow-y: auto; }
+  .suggestions li { padding: 10px; }
+  .tl-item { grid-template-columns: 64px 30px 1fr; gap: 0 8px; }
+  .tl-time { font-size: 12px; }
+  .leaflet-control-attribution { font-size: 9px; max-width: 55vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ropt-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+}
+@media (max-width: 420px) {
+  .actions .btn.ghost { padding: 0 11px; }
+  .actions .btn.ghost .lbl { display: none; }
+  .actions .btn:first-child { font-size: 13px; padding: 0 10px; }
+  .layer-switch button { padding: 6px 8px; font-size: 12.5px; }
+}

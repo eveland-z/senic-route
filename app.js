@@ -44,6 +44,10 @@
   };
 
   const ICONS = {
+    home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+    work: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M3 13h18"/>',
+    school: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c0 1.5 3 3 6 3s6-1.5 6-3v-5M22 9v6"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
     search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
     pin: '<path d="M12 21s-7-6.5-7-12a7 7 0 0114 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/>',
     road: '<path d="M8 3L5 21M16 3l3 18M12 5v3M12 11v3M12 17v3"/>',
@@ -67,7 +71,7 @@
     grip: '<circle cx="9" cy="6" r="1.2" class="solid"/><circle cx="15" cy="6" r="1.2" class="solid"/><circle cx="9" cy="12" r="1.2" class="solid"/><circle cx="15" cy="12" r="1.2" class="solid"/><circle cx="9" cy="18" r="1.2" class="solid"/><circle cx="15" cy="18" r="1.2" class="solid"/>',
     star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   };
-  const KIND_ICON = { place: ICONS.pin, road: ICONS.road, nature: CAT.park.svg, poi: ICONS.poi, current: ICONS.locate, recent: ICONS.recent, address: ICONS.pin, lookup: ICONS.search };
+  const KIND_ICON = { place: ICONS.pin, road: ICONS.road, nature: CAT.park.svg, poi: ICONS.poi, current: ICONS.locate, recent: ICONS.recent, address: ICONS.pin, lookup: ICONS.search, home: ICONS.home, work: ICONS.work, school: ICONS.school, set: ICONS.edit };
 
   // ---------- state ----------
   const state = {
@@ -419,8 +423,38 @@
   // ---------- search boxes ----------
   const inputFor = role => (role === 'start' ? $('start') : $('dest'));
 
+  // ---------- saved places (Home, Work, School) ----------
+  const SAVED = [['home', 'Home'], ['work', 'Work'], ['school', 'School']];
+  const savedLabel = k => (SAVED.find(x => x[0] === k) || [k, k])[1];
+  const getSaved = () => store.get('saved', {});
+  function savePlace(key, place) {
+    const all = getSaved();
+    all[key] = { lat: place.lat, lon: place.lon, address: [place.name, place.secondary].filter(Boolean).join(', ') };
+    store.set('saved', all);
+    renderSavedChips();
+  }
+  function forgetPlace(key) {
+    const all = getSaved();
+    delete all[key];
+    store.set('saved', all);
+    renderSavedChips();
+  }
+  // A saved place as a trip endpoint: shown as "Home", address underneath.
+  const savedAsPlace = key => {
+    const s = getSaved()[key];
+    return s && { lat: s.lat, lon: s.lon, name: savedLabel(key), secondary: s.address, saved: key };
+  };
+  // Quick chips under the search boxes: tap to go there (or set it up).
+  function renderSavedChips() {
+    const el = $('saved-chips');
+    if (!el) return;
+    const all = getSaved();
+    el.innerHTML = SAVED.map(([k, label]) => `<button type="button" class="chip-place${all[k] ? '' : ' unset'}" data-key="${k}"
+        title="${all[k] ? esc(all[k].address) : `Set your ${label.toLowerCase()} address`}">${svg(ICONS[k])}<span>${label}</span></button>`).join('');
+  }
+
   function addRecent(place) {
-    if (!place || place.name === 'Your location') return;
+    if (!place || place.name === 'Your location' || place.saved) return;
     const list = store.get('recent', []).filter(r => !(r.name === place.name && Math.abs(r.lat - place.lat) < 1e-4));
     list.unshift({ lat: place.lat, lon: place.lon, name: place.name, secondary: place.secondary || '' });
     store.set('recent', list.slice(0, 5));
@@ -465,17 +499,38 @@
     searchOwner = null;
   }
 
+  const searchApi = {};
+  const lastSearchRole = { role: null, at: 0 };
+  ['start', 'dest'].forEach(id => $(id).addEventListener('blur', () => {
+    lastSearchRole.role = id === 'start' ? 'start' : 'end'; lastSearchRole.at = Date.now();
+  }));
   function setupSearch(fieldEl) {
     const role = fieldEl.dataset.role;
     const input = fieldEl.querySelector('input');
     const list = fieldEl.querySelector('.suggestions');
     let items = [], active = -1, ctrl = null, timer = null, markers = [];
+    let settingKey = null; // choosing an address to save as Home/Work/School
+    const basePlaceholder = input.placeholder;
+    function beginSet(key) {
+      settingKey = key;
+      input.value = '';
+      input.placeholder = `Search for your ${savedLabel(key).toLowerCase()} address`;
+      fieldEl.classList.add('setting');
+      input.focus();
+      defaults();
+    }
+    function endSet() {
+      settingKey = null;
+      input.placeholder = basePlaceholder;
+      fieldEl.classList.remove('setting');
+    }
+    searchApi[role] = { beginSet, input };
     input.setAttribute('role', 'combobox');
     input.setAttribute('aria-autocomplete', 'list');
     input.setAttribute('aria-expanded', 'false');
 
     const close = () => { list.classList.remove('open'); active = -1; input.setAttribute('aria-expanded', 'false'); };
-    const isResult = r => r && r.lat != null && !['current', 'recent', 'lookup'].includes(r.kind);
+    const isResult = r => r && r.lat != null && !['current', 'recent', 'lookup', 'home', 'work', 'school', 'set', 'forget'].includes(r.kind);
 
     // Results also appear as pins on the map; click one to choose it.
     function drawPins({ fit = false } = {}) {
@@ -504,7 +559,8 @@
         ? rows.map((r, i) => `<li role="option" data-i="${i}" aria-selected="false"${r.kind === 'lookup' ? ' class="s-lookup"' : ''}>
             <span class="s-icon">${svg(KIND_ICON[r.kind] || ICONS.pin)}</span>
             <span class="s-text"><div class="s-main">${esc(r.name)}</div>${r.secondary || r.km != null
-              ? `<div class="s-sub">${r.km != null && r.kind !== 'lookup' ? `<b>${esc(fmtDist(r.km * 1000))}</b>${r.secondary ? ' · ' : ''}` : ''}${esc(r.secondary || '')}</div>` : ''}</span></li>`).join('')
+              ? `<div class="s-sub">${r.km != null && r.kind !== 'lookup' ? `<b>${esc(fmtDist(r.km * 1000))}</b>${r.secondary ? ' · ' : ''}` : ''}${esc(r.secondary || '')}</div>` : ''}</span>${
+              r.savedKey ? `<span class="s-edit" data-edit="${r.savedKey}" title="Change ${esc(r.name)}" aria-label="Change ${esc(r.name)}">${svg(ICONS.edit)}</span>` : ''}</li>`).join('')
         : `<li class="s-empty">${esc(emptyMsg)}</li>`;
       list.classList.add('open');
       input.setAttribute('aria-expanded', 'true');
@@ -518,20 +574,68 @@
         if (m) m.setZIndexOffset(i === active ? 1200 : 900);
       });
     }
+    const savedRows = (filter = null) => {
+      const all = getSaved();
+      return SAVED.filter(([k, label]) => !filter || label.toLowerCase().startsWith(filter))
+        .map(([k, label]) => (all[k]
+          ? { kind: k, savedKey: k, ...savedAsPlace(k) }
+          : { kind: 'set', setKey: k, name: `Set ${label.toLowerCase()}`, secondary: 'Tap to save an address' }));
+    };
     function defaults() {
       const rows = [];
+      if (settingKey) {
+        rows.push({ kind: 'current', name: 'Your location', secondary: `Save where you are now as ${savedLabel(settingKey)}` });
+        if (getSaved()[settingKey]) rows.push({ kind: 'forget', name: `Remove saved ${savedLabel(settingKey).toLowerCase()}`, secondary: getSaved()[settingKey].address });
+        show(rows, `Type the address for ${savedLabel(settingKey)}`);
+        return;
+      }
       if (role === 'start') rows.push({ kind: 'current', name: 'Your location', secondary: 'Use your device’s location' });
+      rows.push(...savedRows());
       for (const r of store.get('recent', [])) rows.push({ ...r, kind: 'recent' });
       show(rows);
     }
-    function choose(i) {
+    async function choose(i) {
       const it = items[i];
       if (!it) return;
       if (it.kind === 'lookup') { lookup(it.query); return; }
+      if (it.kind === 'set') { beginSet(it.setKey); return; }
+      if (it.kind === 'forget') {
+        const k = settingKey;
+        forgetPlace(k); endSet(); close(); input.value = state[role] ? state[role].name : '';
+        toast(`${savedLabel(k)} removed.`);
+        return;
+      }
       close();
       clearSearchPins(role);
-      if (it.kind === 'current') { useMyLocation(role); return; }
-      const { kind, km, ...place } = it;
+      const saving = settingKey;
+      if (it.kind === 'current') {
+        if (saving) {
+          endSet();
+          try {
+            const loc = await S.myLocation();
+            const here = await S.reverse(loc.lat, loc.lon).catch(() => loc);
+            savePlace(saving, here);
+            toast(`${savedLabel(saving)} saved.`);
+            setPlace(role, savedAsPlace(saving));
+          } catch (e) { toast(e.message); }
+          return;
+        }
+        useMyLocation(role); return;
+      }
+      let { kind, km, resolve, savedKey, ...place } = it;
+      if (resolve) {
+        // "<number> <street>" offered from the street: find the exact house.
+        input.value = `${place.name}…`;
+        const spot = await S.resolveAddress(it).catch(() => ({ lat: it.lat, lon: it.lon, exact: false }));
+        place = { ...place, lat: spot.lat, lon: spot.lon };
+        if (!spot.exact) toast('That house number isn’t mapped, so this points to the street.');
+      }
+      if (saving) {
+        endSet();
+        savePlace(saving, place);
+        toast(`${savedLabel(saving)} saved.`);
+        place = savedAsPlace(saving);
+      }
       setPlace(role, place);
       if (role === 'start' && !state.end && !state.round) $('dest').focus();
     }
@@ -567,6 +671,7 @@
           const row = { kind: 'lookup', query: q, name: `Find “${q}”`, secondary: exact ? 'Search for this exact address' : 'Exact address · press Enter' };
           if (exact) rows.push(row); else rows.unshift(row);
         }
+        if (!settingKey) rows.unshift(...savedRows(q.toLowerCase()).filter(r => q.length >= 2 && r.kind !== 'set'));
         show(rows, 'No matches. Try adding a city or region.', { fit });
       } catch (e) {
         if (!my.signal.aborted) show([], 'Search is unavailable right now. Press Enter to try anyway.');
@@ -586,11 +691,18 @@
       clearTimeout(timer);
       const q = input.value.trim();
       if (q.length < 2) { defaults(); return; }
+      if (!settingKey) {
+        const hit = savedRows(q.toLowerCase()).filter(r => r.kind !== 'set');
+        if (hit.length) show([...hit, ...items.filter(isResult)]); // instant, before the search returns
+      }
       timer = setTimeout(() => fetchSuggestions(q), 220);
     });
     input.addEventListener('focus', () => { if (!input.value.trim()) defaults(); else input.select(); });
     // Keep the pins on blur: they're clickable on the map.
-    input.addEventListener('blur', () => setTimeout(close, 120));
+    input.addEventListener('blur', () => setTimeout(() => {
+      close();
+      if (settingKey && document.activeElement !== input) { endSet(); if (state[role]) input.value = state[role].name; }
+    }, 120));
     input.addEventListener('keydown', e => {
       const open = list.classList.contains('open') && items.length;
       const q = input.value.trim();
@@ -614,9 +726,11 @@
         if (open && first >= 0) choose(first);
         else fetchSuggestions(q, { fit: true });
       }
-      else if (e.key === 'Escape') { close(); clearSearchPins(role); }
+      else if (e.key === 'Escape') { close(); clearSearchPins(role); if (settingKey) { endSet(); input.blur(); } }
     });
     list.addEventListener('mousedown', e => {
+      const ed = e.target.closest('[data-edit]');
+      if (ed) { e.preventDefault(); beginSet(ed.dataset.edit); return; }
       const li = e.target.closest('li[data-i]');
       if (li) { e.preventDefault(); choose(+li.dataset.i); }
     });
@@ -626,6 +740,25 @@
     });
   }
   document.querySelectorAll('.field.search').forEach(setupSearch);
+  renderSavedChips();
+  $('saved-chips').addEventListener('click', e => {
+    const b = e.target.closest('.chip-place');
+    if (!b) return;
+    const key = b.dataset.key;
+    // Fill the box you're in; otherwise the destination (the start on a round trip).
+    const role = state.round ? 'start' : lastSearchRole.role === 'start' && Date.now() - lastSearchRole.at < 1500 ? 'start' : 'end';
+    const place = savedAsPlace(key);
+    if (!place) { searchApi[role].beginSet(key); return; }
+    setPlace(role, place);
+    if (role === 'start' && !state.end && !state.round) $('dest').focus();
+  });
+  // Long-press / right-click a chip to change it.
+  $('saved-chips').addEventListener('contextmenu', e => {
+    const b = e.target.closest('.chip-place');
+    if (!b) return;
+    e.preventDefault();
+    searchApi[state.round ? 'start' : 'end'].beginSet(b.dataset.key);
+  });
 
   $('swap').addEventListener('click', () => {
     const a = state.start, b = state.end;
@@ -1641,7 +1774,7 @@
     map.setView([c.lat, c.lon], Math.max(map.getZoom(), 14));
     const m = markerById.get(id);
     if (m) setTimeout(() => m.openPopup(), 250);
-    if (isMobile()) $('panel').classList.add('collapsed');
+    if (isMobile()) setSheet('peek');
   }
 
   // ---------- rendering ----------
@@ -2178,7 +2311,7 @@
     else if (action === 'optimize') useBestOrder();
     else if (action === 'fly') {
       map.setView([+el.dataset.lat, +el.dataset.lon], +el.dataset.zoom || Math.max(map.getZoom(), 15));
-      if (isMobile()) $('panel').classList.add('collapsed');
+      if (isMobile()) setSheet('peek');
     }
   });
 
@@ -2333,7 +2466,59 @@ ${pts}
   });
 
   // ---------- mobile sheet ----------
-  $('sheet-handle').addEventListener('click', () => $('panel').classList.toggle('collapsed'));
+  // Phone bottom sheet: three heights (peek, half, full). Tap the handle to
+  // open/close; drag it (or the sheet's top edge) to resize.
+  const panelEl = $('panel');
+  function setSheet(mode) {
+    panelEl.classList.toggle('collapsed', mode === 'peek');
+    panelEl.classList.toggle('full', mode === 'full');
+  }
+  const sheetMode = () => (panelEl.classList.contains('collapsed') ? 'peek' : panelEl.classList.contains('full') ? 'full' : 'half');
+  let sheetDrag = null, sheetDragged = false;
+  $('sheet-handle').addEventListener('click', () => {
+    if (sheetDragged) { sheetDragged = false; return; }
+    setSheet(sheetMode() === 'peek' ? 'half' : 'peek');
+  });
+  $('sheet-handle').addEventListener('pointerdown', e => {
+    if (!isMobile()) return;
+    sheetDrag = { y: e.clientY, h: panelEl.getBoundingClientRect().height, id: e.pointerId };
+    $('sheet-handle').setPointerCapture(e.pointerId);
+  });
+  $('sheet-handle').addEventListener('pointermove', e => {
+    if (!sheetDrag) return;
+    const dy = sheetDrag.y - e.clientY;
+    if (Math.abs(dy) > 6) sheetDragged = true;
+    if (!sheetDragged) return;
+    panelEl.classList.add('dragging');
+    panelEl.style.maxHeight = `${Math.max(110, Math.min(window.innerHeight - 40, sheetDrag.h + dy))}px`;
+  });
+  const endSheetDrag = () => {
+    if (!sheetDrag) return;
+    sheetDrag = null;
+    panelEl.classList.remove('dragging');
+    if (!sheetDragged) return;
+    const h = panelEl.getBoundingClientRect().height, vh = window.innerHeight;
+    panelEl.style.maxHeight = '';
+    setSheet(h < vh * 0.36 ? 'peek' : h < vh * 0.75 ? 'half' : 'full');
+    setTimeout(() => { sheetDragged = false; }, 50);
+  };
+  $('sheet-handle').addEventListener('pointerup', endSheetDrag);
+  $('sheet-handle').addEventListener('pointercancel', endSheetDrag);
+  // Typing in a search box on a phone: open the sheet fully so the
+  // suggestions sit above the keyboard; put it back afterwards.
+  let sheetBeforeSearch = null;
+  for (const id of ['start', 'dest']) {
+    $(id).addEventListener('focus', () => {
+      if (!isMobile()) return;
+      if (sheetBeforeSearch == null) sheetBeforeSearch = sheetMode();
+      setSheet('full');
+    });
+    $(id).addEventListener('blur', () => setTimeout(() => {
+      if (sheetBeforeSearch == null || ['start', 'dest'].includes(document.activeElement && document.activeElement.id)) return;
+      if (sheetMode() === 'full') setSheet(sheetBeforeSearch === 'full' ? 'half' : sheetBeforeSearch);
+      sheetBeforeSearch = null;
+    }, 200));
+  }
 
   // ---------- keyboard shortcut ----------
   document.addEventListener('keydown', e => {

@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="styles.css?v=42">
+  <link rel="stylesheet" href="styles.css?v=44">
 </head>
 <body>
   <div id="map" aria-label="Map"></div>
@@ -58,6 +58,7 @@
           <svg viewBox="0 0 24 24"><path d="M7 4v14M3.5 7.5L7 4l3.5 3.5M17 20V6M13.5 16.5L17 20l3.5-3.5"/></svg>
         </button>
       </div>
+      <div class="saved-chips" id="saved-chips" aria-label="Saved places"></div>
 
       <label class="switch-row" for="round">
         <span class="switch"><input type="checkbox" id="round" role="switch"><span class="knob"></span></span>
@@ -187,9 +188,9 @@
           <a class="btn" id="act-gmaps" target="_blank" rel="noopener">
             <svg viewBox="0 0 24 24"><path d="M3 11l18-8-8 18-2-8z"/></svg>Start in Google Maps</a>
           <button class="btn ghost" id="act-share" type="button" title="Copy shareable link">
-            <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg>Share</button>
+            <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg><span class="lbl">Share</span></button>
           <button class="btn ghost" id="act-gpx" type="button" title="Download GPX for GPS apps">
-            <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>GPX</button>
+            <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span class="lbl">GPX</span></button>
         </div>
       </div>
 
@@ -250,9 +251,9 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="planner.js?v=42"></script>
-  <script src="roads.js?v=42"></script>
-  <script src="services.js?v=42"></script>
-  <script src="app.js?v=42"></script>
+  <script src="planner.js?v=44"></script>
+  <script src="roads.js?v=44"></script>
+  <script src="services.js?v=44"></script>
+  <script src="app.js?v=44"></script>
 </body>
 </html>
