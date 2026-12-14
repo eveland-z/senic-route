@@ -40,7 +40,8 @@
   const useShareSheet = () => (isStandalone() || isIOS()) && !!navigator.share;
   const store = {
     get(k, fallback) { try { const v = localStorage.getItem('sr:' + k); return v == null ? fallback : JSON.parse(v); } catch { return fallback; } },
-    set(k, v) { try { localStorage.setItem('sr:' + k, JSON.stringify(v)); } catch { /* private mode */ } },
+    // false when the browser won't store it (private browsing, storage full)
+    set(k, v) { try { localStorage.setItem('sr:' + k, JSON.stringify(v)); return true; } catch { return false; } },
   };
 
   const ICONS = {
@@ -426,13 +427,32 @@
   // ---------- saved places (Home, Work, School) ----------
   const SAVED = [['home', 'Home'], ['work', 'Work'], ['school', 'School']];
   const savedLabel = k => (SAVED.find(x => x[0] === k) || [k, k])[1];
-  const getSaved = () => store.get('saved', {});
+  // Saved places live only in this browser's storage on this device: each
+  // person (and each device) has their own, and nothing is sent anywhere.
+  const okPlace = v => v && typeof v === 'object' && isFinite(v.lat) && isFinite(v.lon) && Math.abs(v.lat) <= 90 && Math.abs(v.lon) <= 180;
+  function getSaved() {
+    const raw = store.get('saved', {});
+    const out = {};
+    if (raw && typeof raw === 'object') {
+      for (const [k] of SAVED) if (okPlace(raw[k])) out[k] = { lat: +raw[k].lat, lon: +raw[k].lon, address: String(raw[k].address || '') };
+    }
+    return out;
+  }
+  // Returns true only if it really was stored (read back to check).
   function savePlace(key, place) {
     const all = getSaved();
-    all[key] = { lat: place.lat, lon: place.lon, address: [place.name, place.secondary].filter(Boolean).join(', ') };
-    store.set('saved', all);
+    const address = place.saved ? place.secondary : [place.name, place.secondary].filter(Boolean).join(', ');
+    all[key] = { lat: +place.lat, lon: +place.lon, address };
+    const ok = store.set('saved', all) && okPlace(getSaved()[key]);
     renderSavedChips();
+    if (ok && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    return ok;
   }
+  const savedToast = (key, ok) => toast(ok
+    ? `${savedLabel(key)} saved on this device.`
+    : `Couldn’t save ${savedLabel(key).toLowerCase()}: this browser isn’t allowing storage (private browsing?). It’s used for this trip only.`);
+  // Another tab changed them: keep the chips in step.
+  window.addEventListener('storage', e => { if (e.key === 'sr:saved') renderSavedChips(); });
   function forgetPlace(key) {
     const all = getSaved();
     delete all[key];
@@ -614,9 +634,9 @@
           try {
             const loc = await S.myLocation();
             const here = await S.reverse(loc.lat, loc.lon).catch(() => loc);
-            savePlace(saving, here);
-            toast(`${savedLabel(saving)} saved.`);
-            setPlace(role, savedAsPlace(saving));
+            const ok = savePlace(saving, here);
+            savedToast(saving, ok);
+            setPlace(role, ok ? savedAsPlace(saving) : here);
           } catch (e) { toast(e.message); }
           return;
         }
@@ -632,9 +652,9 @@
       }
       if (saving) {
         endSet();
-        savePlace(saving, place);
-        toast(`${savedLabel(saving)} saved.`);
-        place = savedAsPlace(saving);
+        const ok = savePlace(saving, place);
+        savedToast(saving, ok);
+        if (ok) place = savedAsPlace(saving);
       }
       setPlace(role, place);
       if (role === 'start' && !state.end && !state.round) $('dest').focus();
@@ -2344,9 +2364,9 @@
     const gpx = `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Scenic Route" xmlns="http://www.topografix.com/GPX/1/1">
   <metadata><name>${xmlEsc(title)}</name><time>${new Date().toISOString()}</time></metadata>
-${wpt(p.start, `Start: ${p.start.name}`)}
+${wpt(p.start, `Start: ${p.start.name}`, p.start.saved ? p.start.secondary : '')}
 ${p.stops.map((s, i) => wpt(s, `${i + 1}. ${s.name}`, CAT[s.category].label)).join('\n')}
-${p.round ? '' : wpt(p.end, `Destination: ${p.end.name}`)}
+${p.round ? '' : wpt(p.end, `Destination: ${p.end.name}`, p.end.saved ? p.end.secondary : '')}
   <trk><name>${xmlEsc(title)}</name><trkseg>
 ${pts}
   </trkseg></trk>
@@ -2384,7 +2404,18 @@ ${pts}
     return Promise.resolve();
   }
 
-  const placeParam = p => `${(+p.lat).toFixed(5)},${(+p.lon).toFixed(5)},${p.name}`;
+  // A saved place goes into links by its address, not "Home": the link may be
+  // shared, and "Home" means the sender's home.
+  const placeParam = p => `${(+p.lat).toFixed(5)},${(+p.lon).toFixed(5)},${p.saved ? (p.secondary || 'Saved place') : p.name}`;
+  // A place in a link that is one of *your* saved places shows as "Home" etc.
+  function asMine(place) {
+    if (!place) return place;
+    const all = getSaved();
+    for (const [k] of SAVED) {
+      if (all[k] && Math.abs(all[k].lat - place.lat) < 2e-5 && Math.abs(all[k].lon - place.lon) < 2e-5) return savedAsPlace(k);
+    }
+    return place;
+  }
   function parsePlace(v) {
     if (!v) return null;
     const [lat, lon, ...rest] = v.split(',');
@@ -2427,7 +2458,7 @@ ${pts}
   function restoreFromHash() {
     if (location.hash.length < 2) return false;
     const q = new URLSearchParams(location.hash.slice(1));
-    const from = parsePlace(q.get('from')), to = parsePlace(q.get('to'));
+    const from = asMine(parsePlace(q.get('from'))), to = asMine(parsePlace(q.get('to')));
     const round = q.get('round') === '1';
     if (!to && !(round && from)) return false;
     if (round) setRound(true, { replan: false });
