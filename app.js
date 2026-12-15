@@ -712,7 +712,16 @@
         list.dataset.q = q;
         show(rows, 'No matches. Try adding a city or region.', { fit });
       } catch (e) {
-        if (!my.signal.aborted) show([], 'Search is unavailable right now. Press Enter to try anyway.');
+        if (my.signal.aborted) return;
+        console.warn('Search failed', e);
+        const why = /took too long/.test(e.message) ? 'is slow right now' : /limiting/.test(e.message) ? 'is limiting requests' : 'can’t be reached';
+        if (S.parseAddress(q)) {
+          // Addresses can still be found with the exact lookup (another server).
+          list.dataset.q = '';
+          show([{ kind: 'lookup', query: q, name: `Find “${q}”`, secondary: `Exact address lookup (live search ${why})` }]);
+        } else {
+          show([], `Live search ${why}. Press Enter to search anyway.`);
+        }
       }
     }
 
@@ -771,6 +780,15 @@
         }
         const first = items.findIndex(isResult);
         if (open && first >= 0) choose(first);
+        else if (open && !items.length) {
+          // Live search failed: one-off search (falls back to another server).
+          show([], `Searching for “${q}”…`);
+          S.geocode(q, { near: searchBias(role) }).then(place => {
+            if (input.value.trim() !== q) return;
+            items = [{ ...place, kind: 'place' }];
+            choose(0);
+          }).catch(err => show([], err.message));
+        }
         else fetchSuggestions(q, { fit: true });
       }
       else if (e.key === 'Escape') { close(); clearSearchPins(role); if (settingKey) { endSet(); input.blur(); } }
@@ -1258,7 +1276,8 @@
     const { pts, keys } = Roads.corridorPoints(lines, greenCovered);
     if (pts.length < 2) return;
     keys.forEach(k => greenCovered.add(k)); // claim now so parallel builds don't refetch
-    const job = S.overpass(Roads.buildCorridorQuery(pts))
+    // Vector map tiles (fast CDN, no rate limit) instead of Overpass.
+    const job = GreenTiles.corridor([pts])
       .then(data => { greenIndex.addOverpass(data); })
       .catch(e => {
         keys.forEach(k => greenCovered.delete(k));
@@ -1423,11 +1442,11 @@
 
   async function greenAreas(p, radius, signal) {
     const bbox = snapBBox(P.searchBBox(p.start, p.end, radius));
-    const key = `g2|${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
+    const key = `g3|${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
     let all = spotCache.get(key);
     if (!all) {
-      const onRetry = () => progress(34, 'Map-data server is slow. Asking another one too…', 60);
-      const osm = await S.overpass(P.buildOverpassQuery(bbox, GREEN_AREA_CATS, 800), { signal, onRetry });
+      // Parks, reserves and woods from vector map tiles (no Overpass needed).
+      const osm = await GreenTiles.greenAreas(bbox, { signal });
       all = P.parseCandidates(osm, GREEN_AREA_CATS);
       spotCache.set(key, all);
     }
@@ -1492,14 +1511,14 @@
             areas = await greenAreas(p, radius, signal);
           } catch (e) {
             if (signal.aborted) throw e;
-            progress(36, 'Map-data servers are busy. Retrying in a moment…', 60);
-            await new Promise(r => setTimeout(r, 4000));
+            progress(36, 'Map data is slow to load. Trying again…', 60);
+            await new Promise(r => setTimeout(r, 2000));
             areas = await greenAreas(p, radius, signal);
           }
         } catch (e) {
           if (signal.aborted) throw e;
           console.warn('Green areas unavailable', e.details || e);
-          warnings.push(['info', 'Couldn’t load park and forest data right now (OpenStreetMap servers are busy), so the route uses small roads but may miss green areas. Try again in a minute.', { label: 'Retry', run: () => runPlan() }]);
+          warnings.push(['info', 'Couldn’t load park and forest data (check your connection), so the route uses small roads but may miss green areas.', { label: 'Retry', run: () => runPlan() }]);
         }
       }
 
@@ -1671,6 +1690,8 @@
       warnings.push(['info', 'The smaller-road routes didn’t fit your time, so this uses the highway. Allow more time for a quieter drive.']);
     }
     const direct = fastest ? Roads.combine([{ o: fastest }]) : { duration: 0, distance: 0, geometry: { type: 'LineString', coordinates: [[start.lon, start.lat]] }, legs: [] };
+    progress(92, 'Naming the parks along the way…');
+    await nameThrough([pick.c, ...options.map(o => o.c)], signal);
     return {
       ...p, drive: true, direct, cands: [], all: [], matrix: null, stops: [], spurIds: new Set(), reordered: false,
       driveCands: cands, driveCtx: ctx, chosen: pick.c, options, userPicked: false,
@@ -1749,6 +1770,26 @@
     return out;
   }
 
+  // Map tiles don't name city parks and woods: look up names for the areas the
+  // shown routes pass through (a few quick lookups), and list each park once.
+  async function nameThrough(cs, signal) {
+    const need = [...new Set(cs.flatMap(c => c.through || []))]
+      .filter(a => !a.named && a.name === (CAT[a.category] || {}).label).slice(0, 10);
+    await Promise.all(need.map(async a => {
+      try {
+        const n = await Promise.race([S.areaName(a, { signal }), new Promise(r => setTimeout(() => r(null), 5000))]);
+        if (n) a.name = n;
+      } catch (e) { if (signal && signal.aborted) throw e; }
+      if (a.name === (CAT[a.category] || {}).label) a.name = a.category === 'forest' ? 'woods' : 'parkland';
+      a.named = true;
+    }));
+    for (const c of cs) {
+      if (!c.through) continue;
+      const seen = new Set();
+      c.through = c.through.filter(a => !seen.has(a.name) && seen.add(a.name));
+    }
+  }
+
   function pickDriveOption(i) {
     const p = state.plan;
     const opt = p && p.options && p.options[i];
@@ -1764,10 +1805,12 @@
   // Green data often lands after the route is shown: re-score and switch if better.
   function refineDriveWhenGreenArrives(p) {
     if (!p.driveCtx.style || !greenJobs.size) return;
-    Promise.all([...greenJobs]).then(() => {
+    Promise.all([...greenJobs]).then(async () => {
       if (state.plan !== p) return;
       const pick = chooseDrive(p.driveCands, p.driveCtx);
       p.options = driveOptions(p.driveCands, p.driveCtx, pick.c);
+      await nameThrough([pick.c, ...p.options.map(o => o.c)]).catch(() => {});
+      if (state.plan !== p) return;
       if (p.userPicked) {
         // Keep the user's choice; scores were refreshed by chooseDrive.
         if (!p.options.some(o => o.c === p.chosen)) p.options.push({ c: p.chosen, tag: 'Your pick' });

@@ -122,7 +122,13 @@
       const lang = (navigator.language || 'en').slice(0, 2);
       if (['en', 'de', 'fr', 'it'].includes(lang)) params.set('lang', lang);
       if (near) { params.set('lat', near.lat.toFixed(4)); params.set('lon', near.lon.toFixed(4)); }
-      return fetchJson(`${PHOTON}/api/?${params}`, { timeout: 8000, signal });
+      const url = `${PHOTON}/api/?${params}`;
+      // Phones on slow connections: allow longer, and retry once on a hiccup.
+      return fetchJson(url, { timeout: 10000, signal }).catch(async e => {
+        if (signal && signal.aborted) throw e;
+        await new Promise(r => setTimeout(r, 700));
+        return fetchJson(url, { timeout: 12000, signal });
+      });
     };
     // Addresses: Photon knows few US house numbers, so also find the street
     // itself and offer "<number> <street>" there (resolved exactly on pick).
@@ -247,6 +253,23 @@
       if (signal && signal.aborted) throw e;
     }
     return { lat: r.lat, lon: r.lon, exact: false };
+  }
+
+  // Name of the park / reserve / forest at a point (the map tiles don't carry
+  // names for city parks and woods). null if none found.
+  async function areaName(a, { signal } = {}) {
+    const km = Math.min(3, Math.max(0.4, Math.sqrt(a.areaKm2 || 1) / 2));
+    const tags = ['leisure:park', 'leisure:nature_reserve', 'boundary:national_park', 'boundary:protected_area', 'landuse:forest', 'natural:wood']
+      .map(t => `&osm_tag=${encodeURIComponent(t)}`).join('');
+    const data = await fetchJson(`${PHOTON}/reverse?lat=${a.lat.toFixed(5)}&lon=${a.lon.toFixed(5)}&limit=3&radius=${km.toFixed(1)}${tags}`, { timeout: 6000, signal });
+    const named = (data.features || []).filter(f => f.properties.name);
+    if (!named.length) return null;
+    // prefer one that lies inside the area's box
+    const inBox = a.bb && named.find(f => {
+      const [lon, lat] = f.geometry.coordinates;
+      return lon >= a.bb[0] && lon <= a.bb[2] && lat >= a.bb[1] && lat <= a.bb[3];
+    });
+    return (inBox || named[0]).properties.name;
   }
 
   // Resolve free text to one place (used when the user presses Enter without picking).
@@ -500,7 +523,9 @@
           timeout: s.timeout,
           signal: ctrl.signal,
         }).then(data => {
-          if (data.remark && /runtime error|timed out|out of memory/i.test(data.remark) && !(data.elements || []).length) {
+          // Refusals come back as 200 too: a ban ({error}), or a broken server.
+          if (data.error || !Array.isArray(data.elements)) throw new ServiceError(`${new URL(s.url).host}: ${data.error || 'no data'}`);
+          if (data.remark && /runtime error|timed out|out of memory|No such file/i.test(data.remark) && !(data.elements || []).length) {
             throw new ServiceError(`${new URL(s.url).host}: ${data.remark}`);
           }
           lastGoodServer = i;
@@ -522,6 +547,6 @@
     });
   }
 
-  const api = { suggest, lookupAddress, resolveAddress, parseAddress, geocode, reverse, myLocation, route, table, overpass, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
+  const api = { suggest, lookupAddress, resolveAddress, areaName, parseAddress, geocode, reverse, myLocation, route, table, overpass, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
   root.Services = api;
 })(window);

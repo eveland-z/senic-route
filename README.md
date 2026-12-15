@@ -162,6 +162,7 @@ the legs are re-picked in place ("Switched to greener roads").
 | `styles.css` | All styling (desktop panel + mobile bottom sheet) |
 | `manifest.webmanifest`, `icons/` | Home-screen app name, colours and icons |
 | `sw.js` | Service worker: caches the app's own files so it opens offline |
+| `tiles.js` | Reads OpenFreeMap vector tiles: parks, woods, water for planning |
 | `roads.js` | Pure logic: road scoring (green/water land cover, winding, backtracking), leg choice |
 | `planner.js` | Pure logic: categories & scoring, candidate filtering, stop selection, sunrise/sunset, direction wording. No network or DOM. |
 | `services.js` | Network: Photon search, OSRM routing/table, Overpass with mirrors and timeouts |
@@ -174,7 +175,12 @@ the legs are re-picked in place ("Switched to greener roads").
   for exact addresses (on Enter only, per its usage policy)
 - Routing: [routing.openstreetmap.de](https://routing.openstreetmap.de) (OSRM, fastest roads and travel-time tables)
   and [valhalla1.openstreetmap.de](https://valhalla1.openstreetmap.de) (Valhalla, quiet roads; rate-limited to ~1 request/s)
-- Scenic places: [Overpass API](https://overpass-api.de) and mirrors
+- Parks, forests and roadside land cover: [OpenFreeMap](https://openfreemap.org) vector tiles
+  (OpenMapTiles schema, read in `tiles.js`). Served from a CDN with no rate limit, so route
+  planning doesn't depend on Overpass. Unnamed parks and woods on the chosen route are named with
+  a Photon reverse lookup.
+- Scenic stops (opt-in only): [Overpass API](https://overpass-api.de) and mirrors; servers that
+  refuse (bans, broken databases) are skipped
 
 These public servers have usage policies and no uptime guarantee. **Overpass in
 particular is often overloaded**, and a big search area can take 20–60 s. For

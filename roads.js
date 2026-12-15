@@ -142,7 +142,14 @@
           }
         }
         if (!area && !k.near) continue; // an unclosed fragment of some polygon
-        this.features.set(id, { ...k, area, edges: Float64Array.from(edges), bbox: [minx, miny, maxx, maxy] });
+        // Vector-tile water: "near" uses only real shoreline (not tile edges).
+        let nearEdges = null;
+        if (el.shore) {
+          const ne = [];
+          for (const g of el.shore) for (let i = 1; i < g.length; i++) ne.push(g[i - 1].lon, g[i - 1].lat, g[i].lon, g[i].lat);
+          nearEdges = Float64Array.from(ne);
+        }
+        this.features.set(id, { ...k, area, edges: Float64Array.from(edges), nearEdges, bbox: [minx, miny, maxx, maxy] });
       }
       this.list = null;
       this.hasData = true;
@@ -176,7 +183,7 @@
     _cells(f) {
       if (f.cells) return f.cells;
       const cells = new Map();
-      const e = f.edges;
+      const e = f.nearEdges || f.edges;
       for (let i = 0; i < e.length; i += 4) {
         const x0 = Math.floor(Math.min(e[i], e[i + 2]) / BAND), x1 = Math.floor(Math.max(e[i], e[i + 2]) / BAND);
         const y0 = Math.floor(Math.min(e[i + 1], e[i + 3]) / BAND), y1 = Math.floor(Math.max(e[i + 1], e[i + 3]) / BAND);
@@ -214,7 +221,7 @@
         for (let dy = -1; dy <= 1; dy++) {
           const list = cells.get((cx + dx) + ':' + (cy + dy));
           if (!list) continue;
-          const e = f.edges;
+          const e = f.nearEdges || f.edges;
           for (const i of list) {
             // point-to-segment distance in a local flat projection
             const ax = e[i] * k, ay = e[i + 1], bx = e[i + 2] * k, by = e[i + 3];
