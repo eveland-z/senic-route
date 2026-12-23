@@ -954,6 +954,33 @@
     return { south: dn(b.south), west: dn(b.west), north: up(b.north), east: up(b.east) };
   }
 
+  // Places with a Wikipedia article are "notable": worth more, and linked.
+  // Checks the best `WIKI_CHECK` reachable spots (a few quick lookups); never
+  // blocks planning if Wikipedia is slow or down. Returns true if `all` changed.
+  const WIKI_CHECK = 150;
+  async function markNotable(picked, all, signal) {
+    const byId = new Map(all.map(c => [c.id, c]));
+    const todo = picked.map(c => byId.get(c.id)).filter(c => c && !c.wikiChecked && c.name !== c.label);
+    if (!todo.length) return false;
+    const places = todo.map(c => ({ c, name: c.name, lat: c.lat, lon: c.lon,
+      // Big areas: the article's point can be anywhere inside.
+      near: 3000 + (c.bb ? P.haversine({ lat: c.bb[1], lon: c.bb[0] }, { lat: c.bb[3], lon: c.bb[2] }) / 2 : 0) }));
+    let found;
+    try {
+      found = await Promise.race([S.wikiNotable(places, { signal }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 9000))]);
+    } catch (e) {
+      if (signal.aborted) throw e;
+      console.warn('Wikipedia lookup skipped', e);
+      return false;
+    }
+    for (const p of places) {
+      p.c.wikiChecked = true;
+      const title = found.get(p);
+      if (title && !p.c.notable) { p.c.notable = true; p.c.wiki = title; p.c.score = +(p.c.score + 2).toFixed(2); }
+    }
+    return true;
+  }
+
   // Scenic spots cached in localStorage for a week (reading map tiles is the slow part).
   const spotCache = {
     MAX: 4,
@@ -1053,7 +1080,9 @@
             all = P.parseCandidates(osm, opts.cats);
             spotCache.set(cacheKey, all);
           }
-          cands = P.preselect(all, start, end, { speed, extraSeconds: extra, dwell: opts.dwell, limit: MAX_CANDIDATES });
+          const pre = { speed, extraSeconds: extra, dwell: opts.dwell };
+          if (await markNotable(P.preselect(all, start, end, { ...pre, limit: WIKI_CHECK }), all, signal)) spotCache.set(cacheKey, all);
+          cands = P.preselect(all, start, end, { ...pre, limit: MAX_CANDIDATES });
         } catch (e) {
           if (signal.aborted) return;
           console.warn('Scenic places unavailable', e.details || e);

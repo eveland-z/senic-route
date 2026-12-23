@@ -120,7 +120,9 @@ Shortcut: press `/` to jump to the destination box.
 2. Search an area around the trip, sized by how far you could detour, for scenic
    features in OpenStreetMap, read from vector map tiles: peaks, lakes and named parks over the
    whole area; viewpoints, waterfalls, attractions and gardens from the detailed tiles nearest
-   the route.
+   the route, plus detailed tiles around peaks and inside parks further out (where overlooks
+   cluster). Places with a nearby English Wikipedia article are marked ★ notable and score
+   higher.
 3. Score each place, then keep the best ~40 whose straight-line detour could fit.
 4. Ask OSRM for a travel-time table between start, end and those candidates.
 5. Greedy insertion: repeatedly add the stop with the best *scenic value per extra
@@ -183,6 +185,8 @@ the legs are re-picked in place ("Switched to greener roads").
   the app doesn't use Overpass at all. Unnamed parks and woods on the chosen route are named with
   a Photon reverse lookup. Tiles carry no waterfall type, so waterfalls are attractions whose
   name ends in "Falls", "Fall" or "Cascade(s)".
+- "Notable" places: [Wikipedia API](https://en.wikipedia.org/w/api.php), names looked up 50 at
+  a time and matched only if the article's coordinates are near the place
 
 These public servers have usage policies and no uptime guarantee. For
 anything beyond personal use, self-host OSRM or switch to a paid

@@ -469,6 +469,49 @@
     });
   }
 
-  const api = { suggest, lookupAddress, resolveAddress, areaName, parseAddress, geocode, reverse, myLocation, route, table, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
+  // ---------- Wikipedia ("notable" places) ----------
+  // Map tiles don't say which places have a Wikipedia article. Look the names
+  // up 50 at a time; a match counts only if the article's coordinates are
+  // near the place (so "Black Rock" the disambiguation page, or a same-named
+  // park in another state, doesn't count).
+  const WIKI = 'https://en.wikipedia.org/w/api.php';
+  const wikiCache = new Map(); // name -> [{ title, lat, lon }] (empty: no article)
+  async function wikiTitles(names, { signal } = {}) {
+    const need = [...new Set(names)].filter(n => n && !wikiCache.has(n));
+    const batches = [];
+    for (let i = 0; i < need.length; i += 50) batches.push(need.slice(i, i + 50));
+    await Promise.all(batches.map(async batch => {
+      const url = `${WIKI}?action=query&format=json&formatversion=2&origin=*&redirects=1&prop=coordinates&colimit=max&titles=${encodeURIComponent(batch.join('|'))}`;
+      const data = await fetchJson(url, { timeout: 8000, signal });
+      const q = data.query || {};
+      const step = new Map();
+      for (const r of [...(q.normalized || []), ...(q.redirects || [])]) step.set(r.from, r.to);
+      const pages = new Map((q.pages || []).filter(p => !p.missing && !p.invalid && p.coordinates)
+        .map(p => [p.title, p.coordinates.map(c => ({ title: p.title, lat: c.lat, lon: c.lon }))]));
+      for (const n of batch) {
+        let t = n;
+        for (let k = 0; k < 3 && step.has(t); k++) t = step.get(t);
+        wikiCache.set(n, pages.get(t) || []);
+      }
+    }));
+  }
+
+  // places: [{ name, lat, lon, near (m) }] -> Map(place -> 'en:Title')
+  async function wikiNotable(places, { signal } = {}) {
+    await wikiTitles(places.map(p => p.name), { signal });
+    const rad = x => (x * Math.PI) / 180;
+    const dist = (a, b) => {
+      const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lon - a.lon) / 2) ** 2;
+      return 12742000 * Math.asin(Math.sqrt(h));
+    };
+    const out = new Map();
+    for (const p of places) {
+      const hit = (wikiCache.get(p.name) || []).find(c => dist(p, c) <= p.near);
+      if (hit) out.set(p, 'en:' + hit.title);
+    }
+    return out;
+  }
+
+  const api = { suggest, lookupAddress, resolveAddress, areaName, parseAddress, geocode, reverse, myLocation, route, table, wikiNotable, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
   root.Services = api;
 })(window);

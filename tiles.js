@@ -373,10 +373,13 @@
   // Scenic stops in a box. Peaks, lakes and named parks/reserves come from
   // coarse tiles over the whole box. Viewpoints, waterfalls, attractions,
   // gardens and city parks are only in the most detailed tiles (z14, about
-  // 2 km across), so those are read along the trip: the tiles nearest the
-  // route line first, up to `detailTiles` of them.
+  // 2 km across), so those are read in two passes:
+  //  1. the `detailTiles` tiles nearest the route line;
+  //  2. up to `hotspotTiles` more where scenery is likely (tiles with named
+  //     peaks, or inside parks and reserves), nearest the route first.
+  // Countryside tiles are small (a few KB), so pass 2 is cheap.
   const DETAIL_Z = 14;
-  async function scenicSpots(bbox, line, { signal, detailTiles = 120 } = {}) {
+  async function scenicSpots(bbox, line, { signal, detailTiles = 120, hotspotTiles = 150 } = {}) {
     const z = zoomFor(bbox, 36, 9, 12);
     const pts = (line && line.length ? line : [[(bbox.west + bbox.east) / 2, (bbox.south + bbox.north) / 2]]);
     const step = Math.max(1, Math.floor(pts.length / 300));
@@ -390,18 +393,34 @@
       }
       return best;
     };
-    const detail = tilesIn(bbox, DETAIL_Z)
-      .map(t => ({ t, d: dist2(x2lon(t[1] + 0.5, DETAIL_Z), y2lat(t[2] + 0.5, DETAIL_Z)) }))
-      .sort((a, b) => a.d - b.d).slice(0, detailTiles).map(o => o.t);
-    const [coarse, fine] = await Promise.all([
-      elementsIn(bbox, z, signal, SPOT_LAYERS),
-      elementsOfTiles(detail, signal, SPOT_LAYERS, 'Map tiles for scenic places are unavailable').catch(e => {
-        if (signal && signal.aborted) throw e;
-        console.warn(e);
-        return [];
-      }),
-    ]);
-    const all = coarse.concat(fine);
+    const ranked = tilesIn(bbox, DETAIL_Z)
+      .map(t => ({ t, lon: x2lon(t[1] + 0.5, DETAIL_Z), lat: y2lat(t[2] + 0.5, DETAIL_Z) }));
+    ranked.forEach(o => { o.d = dist2(o.lon, o.lat); });
+    ranked.sort((a, b) => a.d - b.d);
+    const near = ranked.slice(0, detailTiles), rest = ranked.slice(detailTiles);
+    const fetchDetail = tiles => elementsOfTiles(tiles.map(o => o.t), signal, SPOT_LAYERS, 'Map tiles for scenic places are unavailable').catch(e => {
+      if (signal && signal.aborted) throw e;
+      console.warn(e);
+      return [];
+    });
+    const [coarse, fine] = await Promise.all([elementsIn(bbox, z, signal, SPOT_LAYERS), fetchDetail(near)]);
+
+    // Pass 2: where are the peaks and parks the coarse tiles found?
+    const peakTiles = new Set(coarse.filter(el => el.tags.natural === 'peak' && el.lat != null)
+      .map(el => `${Math.floor(lon2x(el.lon, DETAIL_Z))}/${Math.floor(lat2y(el.lat, DETAIL_Z))}`));
+    const parks = coarse.filter(el => el.bounds && el.tags.name &&
+      (el.tags.boundary || el.tags.leisure === 'nature_reserve' || el.tags.leisure === 'park')).map(el => el.bounds);
+    const hot = [];
+    for (const o of rest) {
+      o.peak = peakTiles.has(`${o.t[1]}/${o.t[2]}`);
+      if (o.peak || parks.some(b => o.lat >= b.minlat && o.lat <= b.maxlat && o.lon >= b.minlon && o.lon <= b.maxlon)) hot.push(o);
+      if (hot.length >= hotspotTiles * 4) break; // sorted by distance: plenty to choose from
+    }
+    // Peaks first, then parks; the stable sort keeps nearest-first within each.
+    hot.sort((a, b) => b.peak - a.peak);
+    const extra = hot.length ? await fetchDetail(hot.slice(0, hotspotTiles)) : [];
+
+    const all = coarse.concat(fine, extra);
     const points = all.filter(el => el.lat != null && !el.bounds);
     // Named areas only (pieces split by tile edges joined back into one);
     // beaches are named parks such as "… State Beach".
