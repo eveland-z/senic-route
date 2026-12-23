@@ -183,8 +183,11 @@ the legs are re-picked in place ("Switched to greener roads").
 - Parks, forests, roadside land cover and scenic stops: [OpenFreeMap](https://openfreemap.org) vector tiles
   (OpenMapTiles schema, read in `tiles.js`). Served from a CDN with no rate limit, so route
   the app doesn't use Overpass at all. Unnamed parks and woods on the chosen route are named with
-  a Photon reverse lookup. Tiles carry no waterfall type, so waterfalls are attractions whose
-  name ends in "Falls", "Fall" or "Cascade(s)".
+  a Photon reverse lookup.
+- Waterfalls: tiles have no waterfall points, so they come from
+  [Wikidata](https://query.wikidata.org) (one query for the trip area, exact positions and
+  Wikipedia links), plus places in the tiles named for one: attractions called "… Falls", and
+  "… Falls Parking / Overlook / Viewing Platform / Trailhead"
 - "Notable" places: [Wikipedia API](https://en.wikipedia.org/w/api.php), names looked up 50 at
   a time and matched only if the article's coordinates are near the place
 

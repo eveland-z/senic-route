@@ -512,6 +512,42 @@
     return out;
   }
 
-  const api = { suggest, lookupAddress, resolveAddress, areaName, parseAddress, geocode, reverse, myLocation, route, table, wikiNotable, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
+  // ---------- Waterfalls (Wikidata) ----------
+  // Map tiles have no waterfall points, so ask Wikidata for every waterfall
+  // in the box: one quick query with exact positions and Wikipedia links.
+  // Returns OSM-like elements for Planner.parseCandidates; [] if it fails.
+  async function waterfalls(bbox, { signal } = {}) {
+    const query = `SELECT ?item ?itemLabel ?coord ?article WHERE {
+  SERVICE wikibase:box { ?item wdt:P625 ?coord.
+    bd:serviceParam wikibase:cornerWest "Point(${bbox.west} ${bbox.south})"^^geo:wktLiteral;
+                    wikibase:cornerEast "Point(${bbox.east} ${bbox.north})"^^geo:wktLiteral. }
+  ?item wdt:P31/wdt:P279* wd:Q34038.
+  OPTIONAL { ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>. }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+} LIMIT 400`;
+    try {
+      const data = await fetchJson('https://query.wikidata.org/sparql', {
+        method: 'POST', timeout: 10000, signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/sparql-results+json' },
+        body: 'query=' + encodeURIComponent(query),
+      });
+      const out = [];
+      for (const b of (data.results && data.results.bindings) || []) {
+        const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.coord.value);
+        const name = b.itemLabel && b.itemLabel.value;
+        if (!m || !name || /^Q\d+$/.test(name)) continue; // no English name
+        const tags = { waterway: 'waterfall', name };
+        if (b.article) tags.wikipedia = 'en:' + decodeURIComponent(b.article.value.split('/wiki/')[1]).replace(/_/g, ' ');
+        out.push({ type: 'node', id: 'wd-' + b.item.value.split('/').pop(), lat: +m[2], lon: +m[1], tags });
+      }
+      return out;
+    } catch (e) {
+      if (signal && signal.aborted) throw e;
+      console.warn('Waterfall lookup skipped', e);
+      return [];
+    }
+  }
+
+  const api = { suggest, lookupAddress, resolveAddress, areaName, parseAddress, geocode, reverse, myLocation, route, table, wikiNotable, waterfalls, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
   root.Services = api;
 })(window);

@@ -1072,11 +1072,15 @@
         try {
           // Detailed spots are read along the route, so the key includes its ends.
           const ends = [start, end].map(p => `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`).join('|');
-          const cacheKey = `t1|${bbox.south},${bbox.west},${bbox.north},${bbox.east}|${ends}|${[...opts.cats].sort()}`;
+          const cacheKey = `t2|${bbox.south},${bbox.west},${bbox.north},${bbox.east}|${ends}|${[...opts.cats].sort()}`;
           all = spotCache.get(cacheKey);
           if (!all) {
             // From vector map tiles (CDN, no rate limit), along the fastest route.
-            const osm = await GreenTiles.scenicSpots(bbox, direct.geometry && direct.geometry.coordinates, { signal });
+            const [osm, falls] = await Promise.all([
+              GreenTiles.scenicSpots(bbox, direct.geometry && direct.geometry.coordinates, { signal }),
+              opts.cats.includes('waterfall') ? S.waterfalls(bbox, { signal }) : [],
+            ]);
+            osm.elements.push(...falls);
             all = P.parseCandidates(osm, opts.cats);
             spotCache.set(cacheKey, all);
           }

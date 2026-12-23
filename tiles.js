@@ -206,6 +206,13 @@
     }
     if (layer === 'water_name') return c === 'lake' && name ? { natural: 'water', water: 'lake', name } : null;
     if (layer === 'poi') {
+      // Tiles have no waterfall points, but the places around one are named
+      // for it: "Looking Glass Falls Parking", "Whitewater Falls Overlook".
+      // On a drive that parking lot or overlook is where you'd stop anyway.
+      if (name && (sub === 'parking' || sub === 'viewpoint' || sub === 'attraction')) {
+        const m = WATERFALL_NEAR.exec(name.trim());
+        if (m && !/garage|deck|structure/i.test(name)) return { waterway: 'waterfall', name: m[1].trim() };
+      }
       // Unnamed viewpoints are still worth a stop; other kinds need a name.
       if (sub === 'viewpoint') return name ? { tourism: 'viewpoint', name } : { tourism: 'viewpoint' };
       if (!name) return null;
@@ -221,6 +228,8 @@
     }
     return null;
   }
+
+  const WATERFALL_NEAR = /^(.*\b(?:water)?falls?|.*\bcascades?)\s*(?:[-–—:,]\s*)?(?:parking(?: area| lot)?|overlook|viewing(?: area| platform)?|vista(?: point)?|view(?:point)?|lookout|observation(?: deck| point)?|platform|trail ?head|access(?: area)?)$/i;
 
   // Feature ids are OSM ids * 10 + 1 (node), 2 (way) or 3 (relation).
   function osmRef(fid) {
