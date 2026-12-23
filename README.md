@@ -92,8 +92,8 @@ change the list of app files) so phones pick up the new version.
   (long-press on phones) for "Directions from/to here"; locate-me; zoom-to-route
 - **Share link** (the whole trip is in the URL), **GPX export** for GPS apps, **Open in Google Maps**
 - **Phone layout**: bottom sheet
-- **Resilient to busy servers**: hedged Overpass requests across mirrors, one automatic
-  retry, and a one-week local cache of scenic spots
+- **No busy map-data servers**: parks, land cover and scenic stops all come from vector map
+  tiles on a CDN, plus a one-week local cache of scenic spots
 
 Shortcut: press `/` to jump to the destination box.
 
@@ -118,7 +118,9 @@ Shortcut: press `/` to jump to the destination box.
 
 1. Get the fastest route. Spare time = your budget minus that route's duration.
 2. Search an area around the trip, sized by how far you could detour, for scenic
-   features in OpenStreetMap (Overpass API).
+   features in OpenStreetMap, read from vector map tiles: peaks, lakes and named parks over the
+   whole area; viewpoints, waterfalls, attractions and gardens from the detailed tiles nearest
+   the route.
 3. Score each place, then keep the best ~40 whose straight-line detour could fit.
 4. Ask OSRM for a travel-time table between start, end and those candidates.
 5. Greedy insertion: repeatedly add the stop with the best *scenic value per extra
@@ -139,7 +141,7 @@ Shortcut: press `/` to jump to the destination box.
    would re-drive a road, Valhalla alternatives. Each candidate is scored for:
    - **green / waterside**: share of the road inside woods/forest (best), parks and reserves,
      open country, or alongside water and coast. Uses OpenStreetMap land cover fetched along the
-     route corridor (Overpass), plus the outlines of big parks found in step 2.
+     route corridor (vector tiles), plus the outlines of big parks found in step 2.
    - **winding**: degrees of turning per km, a router-independent sign of country roads
    - **backtracking**: kilometres that re-drive road already used earlier in the trip, and,
      heavily, at a stop, the way out re-driving the way in
@@ -165,7 +167,8 @@ the legs are re-picked in place ("Switched to greener roads").
 | `tiles.js` | Reads OpenFreeMap vector tiles: parks, woods, water for planning |
 | `roads.js` | Pure logic: road scoring (green/water land cover, winding, backtracking), leg choice |
 | `planner.js` | Pure logic: categories & scoring, candidate filtering, stop selection, sunrise/sunset, direction wording. No network or DOM. |
-| `services.js` | Network: Photon search, OSRM routing/table, Overpass with mirrors and timeouts |
+| `services.js` | Network: Photon search, OSRM routing/table, with timeouts |
+| `tiles.js` | Map data: decodes OpenFreeMap vector tiles into parks, land cover and scenic stops |
 | `app.js` | UI: map, search boxes, planning flow, rendering, sharing/export |
 
 ## Services used (all free, please be gentle)
@@ -175,16 +178,14 @@ the legs are re-picked in place ("Switched to greener roads").
   for exact addresses (on Enter only, per its usage policy)
 - Routing: [routing.openstreetmap.de](https://routing.openstreetmap.de) (OSRM, fastest roads and travel-time tables)
   and [valhalla1.openstreetmap.de](https://valhalla1.openstreetmap.de) (Valhalla, quiet roads; rate-limited to ~1 request/s)
-- Parks, forests and roadside land cover: [OpenFreeMap](https://openfreemap.org) vector tiles
+- Parks, forests, roadside land cover and scenic stops: [OpenFreeMap](https://openfreemap.org) vector tiles
   (OpenMapTiles schema, read in `tiles.js`). Served from a CDN with no rate limit, so route
-  planning doesn't depend on Overpass. Unnamed parks and woods on the chosen route are named with
-  a Photon reverse lookup.
-- Scenic stops (opt-in only): [Overpass API](https://overpass-api.de) and mirrors; servers that
-  refuse (bans, broken databases) are skipped
+  the app doesn't use Overpass at all. Unnamed parks and woods on the chosen route are named with
+  a Photon reverse lookup. Tiles carry no waterfall type, so waterfalls are attractions whose
+  name ends in "Falls", "Fall" or "Cascade(s)".
 
-These public servers have usage policies and no uptime guarantee. **Overpass in
-particular is often overloaded**, and a big search area can take 20–60 s. For
-anything beyond personal use, self-host OSRM/Overpass or switch to a paid
+These public servers have usage policies and no uptime guarantee. For
+anything beyond personal use, self-host OSRM or switch to a paid
 provider (Mapbox, Google, GraphHopper) and put the keys behind a small backend.
 
 ## Ideas for next steps

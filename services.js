@@ -1,4 +1,4 @@
-// All network access: search, routing, scenic-spot data.
+// Network access: search and routing (map data comes from tiles.js).
 (function (root) {
   const PHOTON = 'https://photon.komoot.io';
   const NOMINATIM = 'https://nominatim.openstreetmap.org';
@@ -7,13 +7,6 @@
     cycling: 'https://routing.openstreetmap.de/routed-bike',
     walking: 'https://routing.openstreetmap.de/routed-foot',
   };
-  // Tried in order; public Overpass servers come and go, so each gets a timeout.
-  const OVERPASS_SERVERS = [
-    { url: 'https://overpass-api.de/api/interpreter', timeout: 60000 },
-    { url: 'https://overpass.private.coffee/api/interpreter', timeout: 40000 },
-    { url: 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', timeout: 40000 },
-    { url: 'https://overpass.kumi.systems/api/interpreter', timeout: 40000 },
-  ];
 
   class ServiceError extends Error {
     constructor(message, service) { super(message); this.service = service; }
@@ -476,77 +469,6 @@
     });
   }
 
-  // ---------- Scenic spots ----------
-  const overpassCache = new Map();
-  let lastGoodServer = 0;
-
-  // "Hedged" requests: start with the server that worked last; if it hasn't
-  // answered within HEDGE_MS (or fails), also ask the next one. First good
-  // answer wins and the others are cancelled.
-  const HEDGE_MS = 6000;
-
-  function overpass(query, { signal, onRetry } = {}) {
-    if (overpassCache.has(query)) return Promise.resolve(overpassCache.get(query));
-    const order = OVERPASS_SERVERS.map((_, i) => (i + lastGoodServer) % OVERPASS_SERVERS.length);
-    const controllers = [];
-    const errors = [];
-
-    return new Promise((resolve, reject) => {
-      let next = 0, running = 0, done = false, hedgeTimer = null;
-      const finish = (fn, v) => {
-        if (done) return;
-        done = true;
-        clearTimeout(hedgeTimer);
-        controllers.forEach(c => c.abort());
-        if (signal) signal.removeEventListener('abort', onOuterAbort);
-        fn(v);
-      };
-      const onOuterAbort = () => finish(reject, signal.reason || new DOMException('Aborted', 'AbortError'));
-      if (signal) {
-        if (signal.aborted) return onOuterAbort();
-        signal.addEventListener('abort', onOuterAbort, { once: true });
-      }
-
-      const launch = () => {
-        if (done || next >= order.length) return;
-        const i = order[next++];
-        const s = OVERPASS_SERVERS[i];
-        const ctrl = new AbortController();
-        controllers.push(ctrl);
-        running++;
-        clearTimeout(hedgeTimer);
-        hedgeTimer = setTimeout(() => { if (onRetry) onRetry(next); launch(); }, HEDGE_MS);
-        fetchJson(s.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'data=' + encodeURIComponent(query),
-          timeout: s.timeout,
-          signal: ctrl.signal,
-        }).then(data => {
-          // Refusals come back as 200 too: a ban ({error}), or a broken server.
-          if (data.error || !Array.isArray(data.elements)) throw new ServiceError(`${new URL(s.url).host}: ${data.error || 'no data'}`);
-          if (data.remark && /runtime error|timed out|out of memory|No such file/i.test(data.remark) && !(data.elements || []).length) {
-            throw new ServiceError(`${new URL(s.url).host}: ${data.remark}`);
-          }
-          lastGoodServer = i;
-          overpassCache.set(query, data);
-          finish(resolve, data);
-        }).catch(e => {
-          running--;
-          if (done) return;
-          errors.push(e.message);
-          if (next < order.length) launch(); // fail fast: try the next one now
-          else if (running === 0) {
-            const err = new ServiceError('The scenic-places servers (OpenStreetMap Overpass) are busy right now. Try again in a minute, or try a shorter trip.', 'overpass');
-            err.details = errors;
-            finish(reject, err);
-          }
-        });
-      };
-      launch();
-    });
-  }
-
-  const api = { suggest, lookupAddress, resolveAddress, areaName, parseAddress, geocode, reverse, myLocation, route, table, overpass, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
+  const api = { suggest, lookupAddress, resolveAddress, areaName, parseAddress, geocode, reverse, myLocation, route, table, quietRoute, roadClasses, osrmLegOptions, ServiceError, OSRM };
   root.Services = api;
 })(window);

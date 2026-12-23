@@ -1,7 +1,7 @@
-// Green areas and roadside land cover from OpenFreeMap vector tiles
-// (OpenMapTiles schema). Replaces Overpass for route planning: tiles come
+// Green areas, roadside land cover and scenic stops from OpenFreeMap vector
+// tiles (OpenMapTiles schema). Replaces Overpass entirely: tiles come
 // from a CDN, are cached by the browser for years and have no rate limit,
-// so planning doesn't depend on overloaded or blocking map-data servers.
+// so the app doesn't depend on overloaded or blocking map-data servers.
 //
 // Output is shaped like Overpass JSON ({ elements: [...] } with tags,
 // bounds and member geometry), so the planner and Roads.GreenIndex use it
@@ -10,7 +10,10 @@
   'use strict';
 
   const TILEJSON = 'https://tiles.openfreemap.org/planet';
-  const LAYERS = new Set(['park', 'landcover', 'water', 'waterway']);
+  const GREEN_LAYERS = new Set(['park', 'landcover', 'water', 'waterway']);
+  // Scenic stops: named areas, plus points (viewpoints, attractions, peaks, lake labels).
+  const SPOT_LAYERS = new Set(['park', 'poi', 'mountain_peak', 'water_name']);
+  const LAYERS = new Set([...GREEN_LAYERS, ...SPOT_LAYERS]);
 
   // ---------- minimal protobuf / Mapbox Vector Tile decoder ----------
   function Reader(buf) { this.b = new Uint8Array(buf); this.p = 0; }
@@ -53,10 +56,11 @@
   }
 
   function readFeature(r, end) {
-    const f = { tags: [], type: 0, geom: [] };
+    const f = { id: null, tags: [], type: 0, geom: [] };
     while (r.p < end) {
       const k = r.varint(), field = k >> 3, w = k & 7;
-      if (field === 2) f.tags = r.packed();
+      if (field === 1) f.id = r.varint();
+      else if (field === 2) f.tags = r.packed();
       else if (field === 3) f.type = r.varint();
       else if (field === 4) f.geom = r.packed();
       else r.skip(w);
@@ -177,9 +181,9 @@
     if (layer === 'park') {
       // Protected areas include historic districts, monuments and marine
       // zones: not green places to drive through.
-      if (/histor|cultur|heritage|sustainab|monument|archaeolog|military|marine|ocean|\bsea\b|indian|reservation|aborig|tribal/i.test(String(c || ''))) return null;
+      if (/histor|cultur|heritage|sustainab|monument|archaeolog|battle|military|marine|ocean|\bsea\b|indian|reservation|aborig|tribal/i.test(String(c || ''))) return null;
       const name = p['name:en'] || p.name || p['name:latin'];
-      if (name && /\b(historic|heritage|cultural) district\b|\bhistoric site\b/i.test(name)) return null;
+      if (name && /\b(historic|heritage|cultural) district\b|\bhistoric site\b|\bbattlefield\b/i.test(name)) return null;
       const t = c === 'national_park' ? { boundary: 'national_park' }
         : c === 'nature_reserve' ? { leisure: 'nature_reserve' }
         : c === 'protected_area' ? { boundary: 'protected_area', leisure: 'nature_reserve' }
@@ -195,13 +199,41 @@
     }
     if (layer === 'water') return c === 'ocean' ? { natural: 'coastline' } : { natural: 'water' };
     if (layer === 'waterway') return c === 'river' ? { waterway: 'river' } : null;
+    const name = p['name:en'] || p.name || p['name:latin'];
+    if (layer === 'mountain_peak') {
+      if ((c !== 'peak' && c !== 'volcano') || !name) return null;
+      return p.ele != null ? { natural: 'peak', name, ele: String(p.ele) } : { natural: 'peak', name };
+    }
+    if (layer === 'water_name') return c === 'lake' && name ? { natural: 'water', water: 'lake', name } : null;
+    if (layer === 'poi') {
+      // Unnamed viewpoints are still worth a stop; other kinds need a name.
+      if (sub === 'viewpoint') return name ? { tourism: 'viewpoint', name } : { tourism: 'viewpoint' };
+      if (!name) return null;
+      if (sub === 'attraction') {
+        // Tiles have no waterfall class: they come through as named attractions.
+        if (/\b(water)?falls?$|\bcascades?$/i.test(name.trim())) return { waterway: 'waterfall', name };
+        return { tourism: 'attraction', name };
+      }
+      if (c === 'garden' && sub === 'garden') return { leisure: 'garden', name };
+      if (c === 'park' && sub === 'park') return /\bbeach\b/i.test(name) ? { natural: 'beach', name } : { leisure: 'park', name };
+      if (c === 'beach' || sub === 'beach') return { natural: 'beach', name };
+      return null;
+    }
     return null;
   }
 
+  // Feature ids are OSM ids * 10 + 1 (node), 2 (way) or 3 (relation).
+  function osmRef(fid) {
+    if (fid == null) return null;
+    const type = ['', 'node', 'way', 'relation'][fid % 10];
+    return type ? { type, id: Math.floor(fid / 10) } : null;
+  }
+
   // Features of one tile as Overpass-like elements (rings in lon/lat).
-  function elementsOf(layers, z, tx, ty) {
+  function elementsOf(layers, z, tx, ty, only = GREEN_LAYERS) {
     const out = [];
     for (const L of layers) {
+      if (!only.has(L.name)) continue;
       const ext = L.extent;
       L.features.forEach((f, i) => {
         const props = {};
@@ -209,7 +241,17 @@
         const tags = tagsFor(L.name, props);
         if (!tags) return;
         if (L.name === 'water' && f.type !== 3) return;
+        if (L.name === 'park' && f.type === 1) return; // label points: the outline is there too
         const parts = geometry(f.geom);
+        // Points; lake labels can also be lines along the lake (use their middle).
+        if (f.type === 1 || (f.type === 2 && L.name === 'water_name')) {
+          const pt = f.type === 1 ? parts[0] && parts[0][0] : parts[0] && parts[0][Math.floor(parts[0].length / 2)];
+          if (!pt || pt[0] < 0 || pt[1] < 0 || pt[0] > ext || pt[1] > ext) return; // in the buffer: belongs to a neighbour
+          const ref = osmRef(f.id);
+          out.push({ type: ref ? ref.type : 'node', id: ref ? ref.id : `${z}-${tx}-${ty}-${L.name}-${i}`, osm: ref,
+            lon: x2lon(tx + pt[0] / ext, z), lat: y2lat(ty + pt[1] / ext, z), tags });
+          return;
+        }
         let minlat = 90, minlon = 180, maxlat = -90, maxlon = -180;
         const cl = v => Math.max(0, Math.min(ext, v));
         const toLL = ([px, py]) => ({ lon: x2lon(tx + cl(px) / ext, z), lat: y2lat(ty + cl(py) / ext, z) });
@@ -239,20 +281,25 @@
         if (!geoms.length) return;
         const id = `${z}-${tx}-${ty}-${L.name}-${i}`;
         const bounds = { minlat, minlon, maxlat, maxlon };
-        if (f.type === 3) out.push({ type: 'relation', id, tags, bounds, members: geoms.map(g => ({ type: 'way', geometry: g })), ...(shore.length || L.name === 'water' ? { shore } : {}) });
+        const osm = osmRef(f.id);
+        if (f.type === 3) out.push({ type: 'relation', id, osm, tags, bounds, members: geoms.map(g => ({ type: 'way', geometry: g })), ...(shore.length || L.name === 'water' ? { shore } : {}) });
         else if (f.type === 2) geoms.forEach((g, j) => out.push({ type: 'way', id: `${id}-${j}`, tags, bounds, geometry: g }));
       });
     }
     return out;
   }
 
-  async function elementsIn(bbox, z, signal) {
-    const tiles = tilesIn(bbox, z);
+  async function elementsIn(bbox, z, signal, only = GREEN_LAYERS) {
+    return elementsOfTiles(tilesIn(bbox, z), signal, only, 'Map tiles for green areas are unavailable');
+  }
+
+  async function elementsOfTiles(tiles, signal, only, failMsg) {
     const results = await Promise.all(tiles.map(([tz, x, y]) => getTile(tz, x, y, signal).then(
-      layers => elementsOf(layers, tz, x, y),
+      layers => elementsOf(layers, tz, x, y, only),
       e => { console.warn('Tile unavailable', e); return null; })));
+    if (signal && signal.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
     const ok = results.filter(Boolean);
-    if (!ok.length && tiles.length) throw new Error('Map tiles for green areas are unavailable');
+    if (!ok.length && tiles.length) throw new Error(failMsg);
     return ok.flat();
   }
 
@@ -267,7 +314,7 @@
   // Places to drive through: named parks/reserves (pieces split by tile edges
   // joined back into one), plus unnamed woods and parkland pieces (named
   // later, only for the route that's chosen).
-  function mergeAreas(elements) {
+  function mergeAreas(elements, byOsmId = false) {
     const groups = new Map(), out = [];
     for (const el of elements) {
       if (el.type !== 'relation') continue;
@@ -279,17 +326,18 @@
         out.push({ type: 'relation', id: el.id, tags: t, bounds: el.bounds });
         continue;
       }
-      const key = `${t.name}|${t.boundary || t.leisure}`;
+      // byOsmId: all pieces of one OSM area become one (one stop per park).
+      const key = byOsmId && el.osm ? `${el.osm.type}/${el.osm.id}` : `${t.name}|${t.boundary || t.leisure}`;
       const list = groups.get(key) || [];
       const b = el.bounds, pad = 0.002;
-      const hit = list.find(g => b.minlat <= g.bounds.maxlat + pad && b.maxlat >= g.bounds.minlat - pad &&
+      const hit = byOsmId && el.osm ? list[0] : list.find(g => b.minlat <= g.bounds.maxlat + pad && b.maxlat >= g.bounds.minlat - pad &&
         b.minlon <= g.bounds.maxlon + pad && b.maxlon >= g.bounds.minlon - pad);
       if (hit) {
         hit.bounds = {
           minlat: Math.min(hit.bounds.minlat, b.minlat), minlon: Math.min(hit.bounds.minlon, b.minlon),
           maxlat: Math.max(hit.bounds.maxlat, b.maxlat), maxlon: Math.max(hit.bounds.maxlon, b.maxlon),
         };
-      } else list.push({ type: 'relation', id: el.id, tags: t, bounds: { ...b } });
+      } else list.push({ type: 'relation', id: el.id, osm: el.osm, tags: t, bounds: { ...b } });
       groups.set(key, list);
     }
     for (const list of groups.values()) out.push(...list);
@@ -322,5 +370,45 @@
     return { elements: ok.flat() };
   }
 
-  root.GreenTiles = { greenAreas, corridor, decodeTile, elementsOf, tilesIn };
+  // Scenic stops in a box. Peaks, lakes and named parks/reserves come from
+  // coarse tiles over the whole box. Viewpoints, waterfalls, attractions,
+  // gardens and city parks are only in the most detailed tiles (z14, about
+  // 2 km across), so those are read along the trip: the tiles nearest the
+  // route line first, up to `detailTiles` of them.
+  const DETAIL_Z = 14;
+  async function scenicSpots(bbox, line, { signal, detailTiles = 120 } = {}) {
+    const z = zoomFor(bbox, 36, 9, 12);
+    const pts = (line && line.length ? line : [[(bbox.west + bbox.east) / 2, (bbox.south + bbox.north) / 2]]);
+    const step = Math.max(1, Math.floor(pts.length / 300));
+    const sample = pts.filter((_, i) => i % step === 0);
+    const kx = Math.cos(((bbox.south + bbox.north) / 2) * Math.PI / 180);
+    const dist2 = (lon, lat) => {
+      let best = Infinity;
+      for (const [x, y] of sample) {
+        const dx = (lon - x) * kx, dy = lat - y, d = dx * dx + dy * dy;
+        if (d < best) best = d;
+      }
+      return best;
+    };
+    const detail = tilesIn(bbox, DETAIL_Z)
+      .map(t => ({ t, d: dist2(x2lon(t[1] + 0.5, DETAIL_Z), y2lat(t[2] + 0.5, DETAIL_Z)) }))
+      .sort((a, b) => a.d - b.d).slice(0, detailTiles).map(o => o.t);
+    const [coarse, fine] = await Promise.all([
+      elementsIn(bbox, z, signal, SPOT_LAYERS),
+      elementsOfTiles(detail, signal, SPOT_LAYERS, 'Map tiles for scenic places are unavailable').catch(e => {
+        if (signal && signal.aborted) throw e;
+        console.warn(e);
+        return [];
+      }),
+    ]);
+    const all = coarse.concat(fine);
+    const points = all.filter(el => el.lat != null && !el.bounds);
+    // Named areas only (pieces split by tile edges joined back into one);
+    // beaches are named parks such as "… State Beach".
+    const areas = mergeAreas(all.filter(el => el.bounds && el.type === 'relation' && el.tags.name), true).map(a => (
+      /\bbeach\b/i.test(a.tags.name) && a.tags.leisure === 'park' ? { ...a, tags: { natural: 'beach', name: a.tags.name } } : a));
+    return { elements: areas.concat(points) };
+  }
+
+  root.GreenTiles = { greenAreas, corridor, scenicSpots, decodeTile, elementsOf, tilesIn };
 })(window);

@@ -954,7 +954,7 @@
     return { south: dn(b.south), west: dn(b.west), north: up(b.north), east: up(b.east) };
   }
 
-  // Scenic spots cached in localStorage for a week (the Overpass call is the slow part).
+  // Scenic spots cached in localStorage for a week (reading map tiles is the slow part).
   const spotCache = {
     MAX: 4,
     TTL: 7 * 24 * 3600 * 1000,
@@ -1043,31 +1043,22 @@
         const bbox = snapBBox(P.searchBBox(start, end, radius));
         progress(30, 'Looking for viewpoints, parks and water nearby…', 68);
         try {
-          const cacheKey = `v3|${bbox.south},${bbox.west},${bbox.north},${bbox.east}|${[...opts.cats].sort()}`;
+          // Detailed spots are read along the route, so the key includes its ends.
+          const ends = [start, end].map(p => `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`).join('|');
+          const cacheKey = `t1|${bbox.south},${bbox.west},${bbox.north},${bbox.east}|${ends}|${[...opts.cats].sort()}`;
           all = spotCache.get(cacheKey);
           if (!all) {
-            const query = P.buildOverpassQuery(bbox, opts.cats);
-            const onRetry = () => progress(40, 'Map-data server is slow. Asking another one too…', 68);
-            let osm;
-            try {
-              osm = await S.overpass(query, { signal, onRetry });
-            } catch (e) {
-              if (signal.aborted) throw e;
-              // Public servers are often briefly overloaded: one automatic retry.
-              progress(45, 'Map-data servers are busy. Retrying in a moment…', 68);
-              await new Promise(r => setTimeout(r, 4000));
-              if (signal.aborted) return;
-              osm = await S.overpass(query, { signal, onRetry });
-            }
+            // From vector map tiles (CDN, no rate limit), along the fastest route.
+            const osm = await GreenTiles.scenicSpots(bbox, direct.geometry && direct.geometry.coordinates, { signal });
             all = P.parseCandidates(osm, opts.cats);
             spotCache.set(cacheKey, all);
           }
           cands = P.preselect(all, start, end, { speed, extraSeconds: extra, dwell: opts.dwell, limit: MAX_CANDIDATES });
         } catch (e) {
           if (signal.aborted) return;
-          console.warn('Overpass failed', e.details || e);
+          console.warn('Scenic places unavailable', e.details || e);
           all = [];
-          warnings.push(['error', e.message, { label: 'Retry', run: () => runPlan() }]);
+          warnings.push(['error', 'Couldn’t load map data for scenic places (the map-tile server didn’t answer). Check your connection and try again.', { label: 'Retry', run: () => runPlan() }]);
         }
         if (cands.length) {
           progress(74, `Comparing ${cands.length} scenic spots…`);

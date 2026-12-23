@@ -1,53 +1,41 @@
 // Pure planning logic (no network, no DOM) so it can be tested in Node.
 (function (root) {
   // Scenic categories. `weight` is how much a stop of this kind is worth.
-  // Scenic categories. `weight` is how much a stop of this kind is worth.
   // `svg` is inner markup for a 24x24 stroke icon; `color` tints the map pin.
   const CATEGORIES = [
     { key: 'national_park', label: 'National park', weight: 6, color: '#1f6f43',
       svg: '<path d="M2 20l7-12 4 6 3-4 6 10z"/><path d="M9 20v-4"/>',
-      q: 'nwr["boundary"="national_park"]["name"]',
       match: t => t.boundary === 'national_park' },
     { key: 'viewpoint', label: 'Viewpoint', weight: 5, color: '#b5541c',
       svg: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/>',
-      q: 'nwr["tourism"="viewpoint"]',
       match: t => t.tourism === 'viewpoint' },
     { key: 'waterfall', label: 'Waterfall', weight: 5, color: '#1b6fa8',
       svg: '<path d="M5 3h14M7 3v9M12 3v13M17 3v9"/><path d="M4 19c2 1.5 4 1.5 6 0s4-1.5 6 0 3 1 4 .5"/>',
-      q: 'nwr["waterway"="waterfall"]',
       match: t => t.waterway === 'waterfall' },
     { key: 'nature_reserve', label: 'Nature reserve', weight: 4, color: '#3a7d2c',
       svg: '<path d="M5 19C5 10 11 5 20 4c-1 9-6 15-15 15z"/><path d="M5 19l8-8"/>',
-      q: 'nwr["leisure"="nature_reserve"]["name"]',
       match: t => t.leisure === 'nature_reserve' },
     { key: 'beach', label: 'Beach', weight: 4, color: '#c9932a',
       svg: '<circle cx="16" cy="7" r="3"/><path d="M2 17c2.5-2 5-2 7.5 0s5 2 7.5 0 3.5-1.5 5-.5M2 21h20"/>',
-      q: 'nwr["natural"="beach"]["name"]',
       match: t => t.natural === 'beach' },
     { key: 'lake', label: 'Lake', weight: 3, color: '#2b84b8',
       svg: '<path d="M2 9c2.5-2 5-2 7.5 0s5 2 7.5 0 3.5-1.5 5-.5M2 15c2.5-2 5-2 7.5 0s5 2 7.5 0 3.5-1.5 5-.5"/>',
-      q: 'nwr["natural"="water"]["water"="lake"]["name"]',
       match: t => t.natural === 'water' && t.water === 'lake' },
     { key: 'peak', label: 'Peak', weight: 3, color: '#6b5a4a',
       svg: '<path d="M3 20L10 6l4 7 2-3 5 10z"/><path d="M8.5 9l1.5 2 1.5-2"/>',
-      q: 'node["natural"="peak"]["name"]',
       match: t => t.natural === 'peak' },
     { key: 'park', label: 'Park', weight: 2, color: '#2f8f4e',
       svg: '<path d="M12 3l6 9h-3l4 6H5l4-6H6z"/><path d="M12 18v3"/>',
-      q: 'nwr["leisure"="park"]["name"]',
       match: t => t.leisure === 'park' },
     { key: 'garden', label: 'Garden', weight: 2, color: '#b23a72',
       svg: '<circle cx="12" cy="9" r="2.5"/><path d="M12 6.5C12 3 16 3 15 6.5M14.4 9.8c3 1.6 1 5-1.3 2.4M9.6 9.8c-3 1.6-1 5 1.3 2.4M12 6.5C12 3 8 3 9 6.5M12 12v9M12 17c2-2 4-2 5-1"/>',
-      q: 'nwr["leisure"="garden"]["name"]',
       match: t => t.leisure === 'garden' },
     // Drive-through only: never a stop, used to route the drive through woods.
     { key: 'forest', label: 'Forest', weight: 3, color: '#2d6a3e', driveOnly: true,
       svg: '<path d="M7 3l4 7H8l3 5H3l3-5H3z"/><path d="M17 6l4 7h-3l3 5h-8l3-5h-3z"/><path d="M7 15v5M17 18v3"/>',
-      q: 'nwr["landuse"="forest"]["name"]',
       match: t => t.landuse === 'forest' || t.natural === 'wood' },
     { key: 'attraction', label: 'Attraction', weight: 2, color: '#7a4fb0',
       svg: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
-      q: 'nwr["tourism"="attraction"]["name"]',
       match: t => t.tourism === 'attraction' },
   ];
 
@@ -76,15 +64,14 @@
     };
   }
 
-  function buildOverpassQuery(bbox, enabledKeys, perCategoryLimit = 250) {
-    const b = `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
-    const parts = CATEGORIES
-      .filter(c => enabledKeys.includes(c.key) || c.driveOnly)
-      .map(c => `${c.q}(${b});out tags bb ${perCategoryLimit};`);
-    return `[out:json][timeout:45];\n${parts.join('\n')}`;
+  // OSM-style JSON ({ elements: [{ type, id, tags, lat/lon or bounds }] },
+  // as made from vector tiles by tiles.js) -> scored candidate list.
+  function osmLink(el, lat, lon) {
+    const ref = el.osm || (typeof el.id === 'number' ? el : null);
+    return ref ? `https://www.openstreetmap.org/${ref.type}/${ref.id}`
+      : `https://www.openstreetmap.org/?mlat=${lat.toFixed(5)}&mlon=${lon.toFixed(5)}#map=15/${lat.toFixed(5)}/${lon.toFixed(5)}`;
   }
 
-  // Overpass JSON -> scored candidate list.
   function parseCandidates(osmJson, enabledKeys) {
     const enabled = CATEGORIES.filter(c => enabledKeys.includes(c.key) || c.driveOnly);
     const seen = new Set();
@@ -126,7 +113,7 @@
         category: cat.key, label: cat.label, notable: !!(t.wikipedia || t.wikidata),
         description: t.description || '', website: t.website || t['contact:website'] || '',
         wiki: t.wikipedia || '', image: t.image || '',
-        osmUrl: `https://www.openstreetmap.org/${el.type}/${el.id}`,
+        osmUrl: osmLink(el, lat, lon),
       });
     }
     return dedupeNearby(out, 250);
@@ -389,7 +376,7 @@
   }
 
   const api = {
-    CATEGORIES, haversine, searchBBox, buildOverpassQuery, parseCandidates,
+    CATEGORIES, haversine, searchBBox, parseCandidates,
     dedupeNearby, preselect, planStops, formatDuration, formatDistance,
     cheapestInsertion, optimizeOrder, routeCost, stepInstruction, stepIcon, sunTimes, lightAt,
   };
